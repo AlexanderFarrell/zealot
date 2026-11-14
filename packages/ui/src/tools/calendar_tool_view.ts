@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon';
-import { getNavigator, registerDropZone, unregisterDropZonesIn, registerContextMenu, unregisterContextMenuIn } from '@websoil/engine';
+import { AppPaths, getNavigator, registerDropZone, unregisterDropZonesIn, registerLink, unregisterContextMenuIn } from '@websoil/engine';
 import { AttributeAPI } from '@zealot/api/src/attribute';
 import { icons } from '@zealot/content';
 import {
@@ -68,6 +68,10 @@ export class CalendarToolView extends HTMLElement {
             this.visibleMonth = DateTime.local().startOf('month');
             this.render();
         });
+        // A click jumps the calendar to this month; opening elsewhere opens today's planner.
+        if (todayButton instanceof HTMLElement) {
+            registerLink(todayButton, () => AppPaths.planner('daily', formatIsoDate(DateTime.local())));
+        }
 
         if (!grid) {
             return;
@@ -109,7 +113,7 @@ export class CalendarToolView extends HTMLElement {
                     button.classList.remove('calendar-tool-day--drop-target');
                 },
             });
-            registerContextMenu(button, () => [
+            registerLink(button, () => AppPaths.planner('daily', formatIsoDate(current)), () => [
                 { label: `Open ${formatIsoDate(current)} in Planner`, onClick: () => getNavigator().openPlanner('daily', formatIsoDate(current)) },
                 { label: `Open ${formatIsoDate(current)} in Time Blocks`, onClick: () => getNavigator().openTimeBlocks('day', formatIsoDate(current)) },
             ]);
@@ -163,7 +167,7 @@ export class CalendarToolView extends HTMLElement {
                     button.classList.remove('calendar-tool-day--drop-target');
                 },
             });
-            registerContextMenu(button, () => [
+            registerLink(button, () => AppPaths.planner('weekly', formatIsoWeek(w)), () => [
                 { label: `Open Week ${w.weekNumber} in Planner`, onClick: () => getNavigator().openPlanner('weekly', formatIsoWeek(w)) },
                 { label: `Open Week ${w.weekNumber} in Time Blocks`, onClick: () => getNavigator().openTimeBlocks('week', formatIsoWeek(w)) },
             ]);
@@ -218,7 +222,7 @@ export class CalendarToolView extends HTMLElement {
                     button.classList.remove('calendar-tool-day--drop-target');
                 },
             });
-            registerContextMenu(button, () => [
+            registerLink(button, () => AppPaths.planner('monthly', formatMonthCode(monthDate)), () => [
                 { label: `Open ${MONTH_LABELS[m - 1] ?? ''} ${year} in Planner`, onClick: () => getNavigator().openPlanner('monthly', formatMonthCode(monthDate)) },
             ]);
             monthGrid.appendChild(button);

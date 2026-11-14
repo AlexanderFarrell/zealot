@@ -1,4 +1,4 @@
-import { BaseElementEmpty, MobilePaneState, Popups, getNavigator, getRightSidebarHost, unregisterDropZonesIn } from '@websoil/engine';
+import { AppPaths, BaseElementEmpty, MobilePaneState, Popups, getNavigator, getRightSidebarHost, unregisterDropZonesIn } from '@websoil/engine';
 import { AttributeAPI } from '@zealot/api/src/attribute';
 import { ItemAPI } from '@zealot/api/src/item';
 import type { Item } from '@zealot/domain/src/item';
@@ -42,6 +42,7 @@ import {
     mountPlannerCardList,
     parseIsoDate,
     renderPlannerMessage,
+    plannerLink,
 } from './planner_shared';
 
 const attrApi = new AttributeAPI('/api');
@@ -91,19 +92,19 @@ export class DailyPlannerScreen extends BaseElementEmpty {
                 {
                     iconURL: icons.back,
                     label: 'Previous Day',
-                    onClick: () => getNavigator().openPlanner('daily', formatIsoDate(date.minus({ days: 1 }))),
+                    ...plannerLink('daily', formatIsoDate(date.minus({ days: 1 }))),
                     onDrop: (id) => { void attrApi.set_value(id, 'Date', formatIsoDate(date.minus({ days: 1 }))); },
                 },
                 {
                     iconURL: icons.today,
                     label: 'Today',
-                    onClick: () => getNavigator().openPlanner('daily'),
+                    ...plannerLink('daily'),
                     onDrop: (id) => { void attrApi.set_value(id, 'Date', formatIsoDate(currentDay())); },
                 },
                 {
                     iconURL: icons.forward,
                     label: 'Next Day',
-                    onClick: () => getNavigator().openPlanner('daily', formatIsoDate(date.plus({ days: 1 }))),
+                    ...plannerLink('daily', formatIsoDate(date.plus({ days: 1 }))),
                     onDrop: (id) => { void attrApi.set_value(id, 'Date', formatIsoDate(date.plus({ days: 1 }))); },
                 },
             ],
@@ -111,22 +112,23 @@ export class DailyPlannerScreen extends BaseElementEmpty {
                 {
                     iconURL: icons.week,
                     label: 'This Week',
-                    onClick: () => getNavigator().openPlanner('weekly', formatIsoWeek(date)),
+                    ...plannerLink('weekly', formatIsoWeek(date)),
                 },
                 {
                     iconURL: icons.moon,
                     label: 'This Month',
-                    onClick: () => getNavigator().openPlanner('monthly', formatMonthCode(date)),
+                    ...plannerLink('monthly', formatMonthCode(date)),
                 },
                 {
                     iconURL: icons.sun,
                     label: 'This Year',
-                    onClick: () => getNavigator().openPlanner('annual', formatYearCode(date)),
+                    ...plannerLink('annual', formatYearCode(date)),
                 },
                 {
                     iconURL: icons.addNote,
                     label: 'Journal',
                     onClick: () => { getNavigator().openItem(formatIsoDate(date)); },
+                    path: () => AppPaths.item(formatIsoDate(date)),
                 },
                 {
                     iconURL: icons.schedule,

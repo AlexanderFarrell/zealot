@@ -3,7 +3,7 @@ import {
     BaseElement, ModalCommands, NavigationCommands, Popups, ToolCommands, commands,
     registerContextMenu, unregisterContextMenu,
     registerDropZone, unregisterDropZone,
-    getNavigator, openInNewTab,
+    getNavigator, bindLinkOpening, linkOpenActions,
 } from '@websoil/engine';
 import type { ContextAction } from '@websoil/engine';
 import { AttributeAPI } from '@zealot/api/src/attribute';
@@ -45,20 +45,16 @@ class SideButton extends BaseElement<SideButtonInfo> {
 
         // Context menu
         unregisterContextMenu(this);
-        const baseActions: ContextAction[] = [];
-        if (info.Url) {
-            const url = info.Url();
-            baseActions.push(
-                { label: 'Open in New Tab',    onClick: () => openInNewTab(url) },
-                { label: 'Open in New Window', onClick: () => window.open(url, '_blank', 'noopener,noreferrer') },
-            );
-        }
-        const extras = info.ContextActions?.() ?? [];
-        const allActions: ContextAction[] = extras.length > 0
-            ? [...baseActions, { separator: true }, ...extras]
-            : baseActions;
-        if (allActions.length > 0) {
-            registerContextMenu(this, () => allActions);
+        if (info.Url) bindLinkOpening(this, () => info.Url!());
+        if (info.Url || info.ContextActions) {
+            // Built on open, so "today" is today even after midnight.
+            registerContextMenu(this, () => {
+                const baseActions = info.Url ? linkOpenActions(info.Url()) : [];
+                const extras = info.ContextActions?.() ?? [];
+                return baseActions.length > 0 && extras.length > 0
+                    ? [...baseActions, { separator: true }, ...extras]
+                    : [...baseActions, ...extras];
+            });
         }
 
         // Drop zone

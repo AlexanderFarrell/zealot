@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon';
-import { getNavigator, registerDropZone, unregisterDropZone, unregisterDropZonesIn } from '@websoil/engine';
+import { AppPaths, getNavigator, registerDropZone, registerLink, unregisterDropZone, unregisterDropZonesIn, type PlannerView } from '@websoil/engine';
 import { icons } from '@zealot/content';
 import { createMobilePaneSwitch } from '../shell/mobile_pane_switch';
 import type { AttributeKind } from '@zealot/domain/src/attribute';
@@ -16,6 +16,8 @@ export interface PlannerHeaderAction {
     label: string;
     onClick: () => void;
     onDrop?: (draggedItemId: number) => void;
+    /** App path this action navigates to; gives it New Tab / New Window. */
+    path?: () => string;
 }
 
 export interface PlannerSectionElements {
@@ -58,6 +60,27 @@ export function formatMonthCode(date: DateTime): string {
 
 export function formatYearCode(date: DateTime): string {
     return date.toFormat('yyyy');
+}
+
+/**
+ * The click handler and path for a header button that opens a planner. With
+ * no date it opens the current period, worked out when used, not when built.
+ */
+export function plannerLink(view: PlannerView, date?: string): Pick<PlannerHeaderAction, 'onClick' | 'path'> {
+    return {
+        onClick: () => getNavigator().openPlanner(view, date),
+        path: () => AppPaths.planner(view, date ?? currentPeriod(view)),
+    };
+}
+
+function currentPeriod(view: PlannerView): string {
+    const now = currentDay();
+    switch (view) {
+        case 'daily': return formatIsoDate(now);
+        case 'weekly': return formatIsoWeek(now);
+        case 'monthly': return formatMonthCode(now);
+        case 'annual': return formatYearCode(now);
+    }
 }
 
 export function parseIsoDate(value: string): DateTime | null {
@@ -123,6 +146,7 @@ function buildActionButton(action: PlannerHeaderAction, className: string): HTML
     // Chips drop their text when the column is narrow, so the label stays on hover (Z253).
     button.title = action.label;
     button.addEventListener('click', action.onClick);
+    if (action.path) registerLink(button, action.path);
 
     const icon = document.createElement('img');
     icon.alt = '';

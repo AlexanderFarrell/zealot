@@ -1,4 +1,4 @@
-import { getNavigator } from '@websoil/engine';
+import { AppPaths, getNavigator, registerLink } from '@websoil/engine';
 import type { Item } from '@zealot/domain/src/item';
 import { icons } from '@zealot/content';
 import { ItemSearchInline } from './item_search_inline';
@@ -122,6 +122,8 @@ export class ItemChipsInput extends HTMLElement {
                     getNavigator().openItemById(item.id);
                 }
             });
+            // Only when the chip navigates; an OnClickItem owner decides for itself.
+            registerLink(label, () => (this.OnClickItem ? null : AppPaths.itemId(item.id)));
 
             const delBtn = document.createElement('button');
             delBtn.type = 'button';

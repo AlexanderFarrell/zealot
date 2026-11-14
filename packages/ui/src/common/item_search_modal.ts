@@ -1,4 +1,4 @@
-import { getNavigator } from '@websoil/engine';
+import { AppPaths, getNavigator, linkOpenActions, openFromEvent } from '@websoil/engine';
 import { ItemSearchInline } from '../views/item_search_inline';
 
 export class ItemSearchModal extends HTMLElement {
@@ -42,10 +42,14 @@ export class ItemSearchModal extends HTMLElement {
         const searchHost = this.querySelector<HTMLElement>('[data-role="search"]');
         const search = new ItemSearchInline();
         search.placeholder = 'Search items by title…';
-        search.OnSelect = (item) => {
-            getNavigator().openItemById(item.ItemID);
+        // Cmd+Enter or Cmd/middle click opens a new tab, Shift a new window.
+        search.OnSelect = (item, event) => {
+            const path = AppPaths.itemId(item.ItemID);
+            if (!event || !openFromEvent(event, path)) getNavigator().openItemById(item.ItemID);
             this.close();
         };
+        search.RowContextActions = (item) => linkOpenActions(AppPaths.itemId(item.ItemID))
+            .map((action) => ({ ...action, onClick: () => { action.onClick?.(); this.close(); } }));
         searchHost?.appendChild(search);
         this.searchEl = search;
         const label = document.createElement('label');

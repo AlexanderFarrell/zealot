@@ -1,3 +1,4 @@
+import { showContextMenu, type ContextAction } from '@websoil/engine';
 import { ItemAPI, SearchResult } from '@zealot/api/src/item';
 import type { Item } from '@zealot/domain/src/item';
 import { createItemTitleElement } from './item_title';
@@ -29,7 +30,10 @@ export class ItemSearchInline extends HTMLElement {
     /** Refresh discovery after a visibility change. */
     public refresh(): void { this.handleInput(); }
 
-    public OnSelect: ((item: Item) => void) | null = null;
+    /** `event` is the click or Enter press that chose the item, for its modifier keys. */
+    public OnSelect: ((item: Item, event?: MouseEvent | KeyboardEvent) => void) | null = null;
+    /** Right-click actions for a result row; rows get no menu when unset. */
+    public RowContextActions: ((item: Item) => ContextAction[]) | null = null;
     public ResultsFilter: ((items: Item[]) => Item[]) | null = null;
 
     get value(): Item | null {
@@ -248,7 +252,7 @@ export class ItemSearchInline extends HTMLElement {
             event.preventDefault();
             const result = this.results[this.activeIndex];
             if (result) {
-                this.selectItem(result.item);
+                this.selectItem(result.item, event);
             }
             return;
         }
@@ -324,8 +328,18 @@ export class ItemSearchInline extends HTMLElement {
             row.addEventListener('mousedown', (event) => {
                 event.preventDefault();
             });
-            row.addEventListener('click', () => {
-                this.selectItem(item);
+            row.addEventListener('click', (event) => {
+                this.selectItem(item, event);
+            });
+            row.addEventListener('auxclick', (event) => {
+                if (event.button === 1) this.selectItem(item, event);
+            });
+            row.addEventListener('contextmenu', (event) => {
+                const actions = this.RowContextActions?.(item) ?? [];
+                if (actions.length === 0) return;
+                event.preventDefault();
+                event.stopPropagation();
+                showContextMenu(actions, event.clientX, event.clientY, row.ownerDocument);
             });
 
             row.appendChild(createItemTitleElement(item, { className: 'item-search-inline-row-title' }));
@@ -413,7 +427,7 @@ export class ItemSearchInline extends HTMLElement {
         }
     }
 
-    private selectItem(item: Item): void {
+    private selectItem(item: Item, event?: MouseEvent | KeyboardEvent): void {
         this.requestId += 1;
         this.selectedItem = item;
         this.clearTimers();
@@ -424,7 +438,7 @@ export class ItemSearchInline extends HTMLElement {
 
         this.syncSelectedPreview();
         this.closeDropdown();
-        this.OnSelect?.(item);
+        this.OnSelect?.(item, event);
         this.dispatchEvent(new CustomEvent('item-selected', {
             bubbles: true,
             detail: { item },

@@ -14,6 +14,7 @@ import {
     mountPlannerCardList,
     parseMonthCode,
     renderPlannerMessage,
+    plannerLink,
 } from './planner_shared';
 
 const attrApi = new AttributeAPI('/api');
@@ -59,19 +60,19 @@ export class MonthlyPlannerScreen extends BaseElementEmpty {
                 {
                     iconURL: icons.back,
                     label: 'Previous Month',
-                    onClick: () => getNavigator().openPlanner('monthly', formatMonthCode(date.minus({ months: 1 }))),
+                    ...plannerLink('monthly', formatMonthCode(date.minus({ months: 1 }))),
                     onDrop: (id) => { const d = date.minus({ months: 1 }); setMonth(id, d.month, d.year); },
                 },
                 {
                     iconURL: icons.moon,
                     label: 'This Month',
-                    onClick: () => getNavigator().openPlanner('monthly'),
+                    ...plannerLink('monthly'),
                     onDrop: (id) => { const d = currentMonth(); setMonth(id, d.month, d.year); },
                 },
                 {
                     iconURL: icons.forward,
                     label: 'Next Month',
-                    onClick: () => getNavigator().openPlanner('monthly', formatMonthCode(date.plus({ months: 1 }))),
+                    ...plannerLink('monthly', formatMonthCode(date.plus({ months: 1 }))),
                     onDrop: (id) => { const d = date.plus({ months: 1 }); setMonth(id, d.month, d.year); },
                 },
             ],
@@ -79,7 +80,7 @@ export class MonthlyPlannerScreen extends BaseElementEmpty {
                 {
                     iconURL: icons.sun,
                     label: 'This Year',
-                    onClick: () => getNavigator().openPlanner('annual', formatYearCode(date)),
+                    ...plannerLink('annual', formatYearCode(date)),
                 },
                 {
                     iconURL: icons.addNote,

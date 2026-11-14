@@ -16,6 +16,7 @@ import {
     mountPlannerCardList,
     parseIsoWeek,
     renderPlannerMessage,
+    plannerLink,
 } from './planner_shared';
 
 const attrApi = new AttributeAPI('/api');
@@ -54,19 +55,19 @@ export class WeeklyPlannerScreen extends BaseElementEmpty {
                 {
                     iconURL: icons.back,
                     label: 'Previous Week',
-                    onClick: () => getNavigator().openPlanner('weekly', formatIsoWeek(date.minus({ weeks: 1 }))),
+                    ...plannerLink('weekly', formatIsoWeek(date.minus({ weeks: 1 }))),
                     onDrop: (id) => { void attrApi.set_value(id, 'Week', formatIsoWeek(date.minus({ weeks: 1 }))); },
                 },
                 {
                     iconURL: icons.week,
                     label: 'This Week',
-                    onClick: () => getNavigator().openPlanner('weekly'),
+                    ...plannerLink('weekly'),
                     onDrop: (id) => { void attrApi.set_value(id, 'Week', formatIsoWeek(currentWeek())); },
                 },
                 {
                     iconURL: icons.forward,
                     label: 'Next Week',
-                    onClick: () => getNavigator().openPlanner('weekly', formatIsoWeek(date.plus({ weeks: 1 }))),
+                    ...plannerLink('weekly', formatIsoWeek(date.plus({ weeks: 1 }))),
                     onDrop: (id) => { void attrApi.set_value(id, 'Week', formatIsoWeek(date.plus({ weeks: 1 }))); },
                 },
             ],
@@ -74,12 +75,12 @@ export class WeeklyPlannerScreen extends BaseElementEmpty {
                 {
                     iconURL: icons.moon,
                     label: 'This Month',
-                    onClick: () => getNavigator().openPlanner('monthly', formatMonthCode(date)),
+                    ...plannerLink('monthly', formatMonthCode(date)),
                 },
                 {
                     iconURL: icons.sun,
                     label: 'This Year',
-                    onClick: () => getNavigator().openPlanner('annual', formatYearCode(date)),
+                    ...plannerLink('annual', formatYearCode(date)),
                 },
                 {
                     iconURL: icons.addNote,

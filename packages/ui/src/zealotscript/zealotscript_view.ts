@@ -5,6 +5,7 @@ import type { Node as PMNode } from "prosemirror-model";
 import type katex from "katex";
 import type MermaidType from "mermaid";
 import { getNavigator } from "@websoil/engine";
+import { contentLinkDomEvents, openContentLinkFromEvent } from "./content_links";
 import ZealotSchema from "./schema";
 import { parseZealotScript } from "./parser";
 import { serializeZealotScript } from "./serializer";
@@ -239,8 +240,10 @@ export class ZealotScriptView extends HTMLElement {
 					renderCodeBlocksInContainer(container);
 				}
 			},
+			handleDOMEvents: contentLinkDomEvents,
 			handleClick: (view, _pos, event) => {
 				if (event.button !== 0) return false;
+				if (openContentLinkFromEvent(event)) return true;
 				const target = event.target as HTMLElement;
 
 				if (target instanceof HTMLInputElement && target.type === "checkbox" && target.closest("li[data-checked]")) {

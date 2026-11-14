@@ -164,8 +164,142 @@ fn menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Menu<R>> 
     )
 }
 
+/// True when `url` is the app's own popout page, served from the same place
+/// as the main window. Compares scheme, host and port directly: `Url::origin`
+/// treats `tauri://localhost` (release builds on macOS) as an opaque origin
+/// that never equals another, which denied every popout.
+fn is_app_popout(main: &tauri::Url, url: &tauri::Url) -> bool {
+    main.scheme() == url.scheme()
+        && main.host_str() == url.host_str()
+        && main.port_or_known_default() == url.port_or_known_default()
+        && url.path() == "/popout.html"
+}
+
+/// Where a new popout window goes, in logical pixels: under the cursor for a
+/// tab dragged out of the dock (`?at=cursor`), otherwise just below and right
+/// of the main window's top-left corner. Either way it is kept inside the work
+/// area of the display it lands on.
+fn popout_position<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    at_cursor: bool,
+    size: tauri::LogicalSize<f64>,
+) -> Option<tauri::LogicalPosition<f64>> {
+    use tauri::Manager;
+    let main = app.get_webview_window("main")?;
+    let scale = main.scale_factor().unwrap_or(1.0);
+    let anchor = if at_cursor {
+        let cursor = app.cursor_position().ok()?;
+        // Grab the window near its title bar, like a dragged tab.
+        (cursor.x - 40.0 * scale, cursor.y - 20.0 * scale)
+    } else {
+        let corner = main.outer_position().ok()?;
+        (f64::from(corner.x) + 48.0 * scale, f64::from(corner.y) + 48.0 * scale)
+    };
+    let monitor = app
+        .monitor_from_point(anchor.0, anchor.1)
+        .ok()
+        .flatten()
+        .or_else(|| main.current_monitor().ok().flatten())?;
+    let area = monitor.work_area();
+    let monitor_scale = monitor.scale_factor();
+    let (x, y) = clamp_into(
+        anchor,
+        (size.width * monitor_scale, size.height * monitor_scale),
+        (
+            f64::from(area.position.x),
+            f64::from(area.position.y),
+            f64::from(area.size.width),
+            f64::from(area.size.height),
+        ),
+    );
+    Some(tauri::LogicalPosition::new(x / monitor_scale, y / monitor_scale))
+}
+
+/// Moves a window's top-left so the window fits in `area` (x, y, width, height),
+/// pinning it to the top-left when it is bigger than the area.
+fn clamp_into(at: (f64, f64), size: (f64, f64), area: (f64, f64, f64, f64)) -> (f64, f64) {
+    let (ax, ay, aw, ah) = area;
+    let x = at.0.min(ax + aw - size.0).max(ax);
+    let y = at.1.min(ay + ah - size.1).max(ay);
+    (x, y)
+}
+
+/// Opens dockview popouts as real OS windows. Tauri ignores `window.open`
+/// unless a window handles it, and dockview needs the returned `Window` to
+/// render a tab into, so the new webview must be created as a child of the
+/// opener (`window_features` links them on each platform).
+fn open_popout<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    url: tauri::Url,
+    features: tauri::webview::NewWindowFeatures,
+) -> tauri::webview::NewWindowResponse<R> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tauri::{Manager, webview::NewWindowResponse};
+    static NEXT_POPOUT: AtomicUsize = AtomicUsize::new(1);
+
+    // Only the app's own popout page; anything else (an external link) stays denied.
+    let allowed = app
+        .get_webview_window("main")
+        .and_then(|main| main.url().ok())
+        .is_some_and(|main| is_app_popout(&main, &url));
+    if !allowed {
+        return NewWindowResponse::Deny;
+    }
+
+    let size = features
+        .size()
+        .unwrap_or(tauri::LogicalSize::new(1000.0, 760.0));
+    let at_cursor = url.query_pairs().any(|(key, value)| key == "at" && value == "cursor");
+    let position = popout_position(app, at_cursor, size);
+
+    let label = format!("popout-{}", NEXT_POPOUT.fetch_add(1, Ordering::Relaxed));
+    let mut builder = tauri::WebviewWindowBuilder::new(
+        app,
+        label,
+        tauri::WebviewUrl::External("about:blank".parse().expect("valid URL")),
+    )
+    .window_features(features)
+    .inner_size(size.width, size.height);
+    // Placed here, not from the page's coordinates: WebKit's screen coordinates
+    // put popouts in odd spots, especially over VNC or across displays.
+    if let Some(position) = position {
+        builder = builder.position(position.x, position.y);
+    }
+    let built = builder
+    // Tauri's file drop handler replaces WebKit's, which blocks the HTML5 drag
+    // and drop dockview uses to move tabs in; the main window has it off too.
+    .disable_drag_drop_handler()
+    .title("Zealot")
+    .on_document_title_changed(|window, title| {
+        let _ = window.set_title(&title);
+    })
+    .build();
+    match built {
+        Ok(window) => NewWindowResponse::Create { window },
+        Err(_) => NewWindowResponse::Deny,
+    }
+}
+
 pub fn run() {
-    let builder = tauri::Builder::default().plugin(tauri_plugin_http::init());
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_http::init())
+        // The main window is built here rather than from config ("create": false)
+        // so it can handle window.open for popouts.
+        .setup(|app| {
+            let config = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|window| window.label == "main")
+                .cloned()
+                .ok_or("tauri.conf.json has no \"main\" window")?;
+            let handle = app.handle().clone();
+            tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
+                .on_new_window(move |url, features| open_popout(&handle, url, features))
+                .build()?;
+            Ok(())
+        });
 
     #[cfg(target_os = "macos")]
     let builder = builder.menu(menu).on_menu_event(|app, event| {
@@ -177,4 +311,46 @@ pub fn run() {
     builder
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clamp_into, is_app_popout};
+
+    #[test]
+    fn keeps_popouts_inside_the_work_area() {
+        let area = (0.0, 25.0, 1440.0, 875.0);
+        // Already inside: unchanged.
+        assert_eq!(clamp_into((100.0, 100.0), (800.0, 600.0), area), (100.0, 100.0));
+        // Off the bottom-right: pulled back so the whole window shows.
+        assert_eq!(clamp_into((1200.0, 800.0), (800.0, 600.0), area), (640.0, 300.0));
+        // Above or left of the area (menu bar): pushed in.
+        assert_eq!(clamp_into((-50.0, 0.0), (800.0, 600.0), area), (0.0, 25.0));
+        // Bigger than the area: top-left corner of the area.
+        assert_eq!(clamp_into((300.0, 300.0), (2000.0, 1200.0), area), (0.0, 25.0));
+        // A second display to the right.
+        assert_eq!(clamp_into((3000.0, 900.0), (800.0, 600.0), (1440.0, 0.0, 1920.0, 1080.0)), (2560.0, 480.0));
+    }
+
+    fn url(s: &str) -> tauri::Url {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn allows_the_popout_page_from_every_way_the_app_is_served() {
+        // macOS release, Linux/Windows release, and `tauri dev`.
+        for main in ["tauri://localhost/", "http://tauri.localhost/item/x", "http://localhost:5175/"] {
+            let main = url(main);
+            let popout = main.join("/popout.html").unwrap();
+            assert!(is_app_popout(&main, &popout), "{popout}");
+        }
+    }
+
+    #[test]
+    fn denies_other_pages_and_other_sites() {
+        let main = url("tauri://localhost/");
+        assert!(!is_app_popout(&main, &url("tauri://localhost/index.html")));
+        assert!(!is_app_popout(&main, &url("https://example.com/popout.html")));
+        assert!(!is_app_popout(&url("http://localhost:5175/"), &url("http://localhost:9999/popout.html")));
+    }
 }
