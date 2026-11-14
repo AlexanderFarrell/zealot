@@ -1,4 +1,4 @@
-import { getNavigator } from '@websoil/engine';
+import { AppPaths, getNavigator, registerLink } from '@websoil/engine';
 import type { Item } from '@zealot/domain/src/item';
 import { icons } from '@zealot/content';
 import { ItemSearchInline } from './item_search_inline';
@@ -85,6 +85,7 @@ export class ItemPickerInput extends HTMLElement {
                 getNavigator().openItemById(this._value);
             }
         });
+        registerLink(label, () => (this._value === null ? null : AppPaths.itemId(this._value)));
 
         const clearBtn = document.createElement('button');
         clearBtn.type = 'button';

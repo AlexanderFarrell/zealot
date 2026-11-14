@@ -20,6 +20,7 @@ import { tableEditing, columnResizing, goToNextCell, addRowBefore, addRowAfter, 
 import { outlineNumbersPlugin } from "./outline_numbers";
 import { convertListTo, exitCodeBlockOnBlankLine, insertTable, insertAdmonition, insertYoutubeEmbed, insertMermaidBlock, extractYouTubeVideoId, insertDetails, insertSpoiler, insertColumns, insertTabs, isInTable } from "./commands";
 import { TabsView } from "./zealotscript_view";
+import { contentLinkDomEvents, openContentLinkFromEvent } from "./content_links";
 import { lookupEmoji } from "./emoji_map";
 import { hasIcon, setIconRefElement } from "./icon_registry";
 import { ShortcodePicker, detectShortcodeTriggerInText, type ShortcodeSuggestion } from "./shortcode_picker";
@@ -893,8 +894,10 @@ export class ZealotScriptEditor extends HTMLElement {
 				_view.dispatch(_view.state.tr.insertText("\t"));
 				return true;
 			},
+			handleDOMEvents: contentLinkDomEvents,
 			handleClick: (_view, _pos, event) => {
 				if (event.button !== 0) return false;
+				if (openContentLinkFromEvent(event)) return true;
 				const target = event.target as HTMLElement | null;
 
 				const dateRef = target?.closest<HTMLElement>("span[data-date-ref]");

@@ -1,4 +1,4 @@
-import { BaseElementEmpty, getNavigator, registerContextMenu, unregisterContextMenuIn, Popups } from '@websoil/engine';
+import { AppPaths, BaseElementEmpty, bindLinkOpening, getNavigator, linkOpenActions, openFromEvent, registerContextMenu, unregisterContextMenuIn, Popups } from '@websoil/engine';
 import { ItemTypeAPI } from '@zealot/api/src/item_type';
 import type { ItemTypeSummary } from '@zealot/domain/src/item_type';
 import type { ContextAction } from '@websoil/engine';
@@ -83,15 +83,20 @@ export class TypesScreen extends BaseElementEmpty {
             row.addEventListener('click', () => {
                 getNavigator().openType(summary.Name);
             });
+            const path = AppPaths.type(summary.Name);
+            // Capture on the row, so it covers the name button inside it too.
+            bindLinkOpening(row, () => path);
             row.addEventListener('keydown', (event) => {
                 if (event.key === 'Enter' || event.key === ' ') {
                     event.preventDefault();
+                    if (event.key === 'Enter' && openFromEvent(event, path)) return;
                     getNavigator().openType(summary.Name);
                 }
             });
 
             const actions: ContextAction[] = [
                 { label: 'Open Type', onClick: () => getNavigator().openType(summary.Name) },
+                ...linkOpenActions(path),
             ];
             if (!summary.IsSystem) {
                 actions.push({ separator: true });

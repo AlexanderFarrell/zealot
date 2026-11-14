@@ -23,61 +23,79 @@ export function unregisterContextMenuIn(container: HTMLElement): void {
     }
 }
 
+// Duck-typed rather than instanceof: nodes and events in a popout window can
+// belong to that window's realm, where the main window's classes don't match.
 function isEditableTarget(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) return false;
-    if (target.isContentEditable) return true;
-    return target.closest('input, textarea, select, [contenteditable]') !== null;
+    const el = target as HTMLElement | null;
+    if (!el || typeof el.closest !== 'function') return false;
+    if (el.isContentEditable) return true;
+    return el.closest('input, textarea, select, [contenteditable]') !== null;
 }
 
 function findRegisteredAncestor(target: EventTarget | null): HTMLElement | null {
-    if (!(target instanceof Node)) return null;
-    let node: Node | null = target as Node;
+    let node = target as Node | null;
+    if (!node || !('parentNode' in node)) return null;
     while (node) {
-        if (node instanceof HTMLElement && registry.has(node)) {
-            return node;
+        if (registry.has(node as HTMLElement)) {
+            return node as HTMLElement;
         }
         node = node.parentNode;
     }
     return null;
 }
 
-let overlay: HTMLDivElement | null = null;
+// One overlay per document: popout windows are separate documents that the
+// main window's code renders into, and a menu must open in the window clicked.
+const overlays = new WeakMap<Document, HTMLDivElement>();
+let openOverlay: HTMLDivElement | null = null;
+// The document the user last pressed or right-clicked in; menus opened from
+// code (an overflow button) open there.
+let lastDocument: Document | null = typeof document !== 'undefined' ? document : null;
 
-function getOrCreateOverlay(): HTMLDivElement {
-    if (!overlay) {
-        overlay = document.createElement('div');
+function getOrCreateOverlay(doc: Document): HTMLDivElement {
+    let overlay = overlays.get(doc);
+    if (!overlay || !overlay.isConnected) {
+        overlay = doc.createElement('div');
         overlay.id = 'context-menu-overlay';
-        document.body.appendChild(overlay);
+        doc.body.appendChild(overlay);
+        overlays.set(doc, overlay);
     }
     return overlay;
 }
 
 function closeMenu(): void {
-    if (!overlay) return;
-    overlay.style.display = 'none';
-    overlay.innerHTML = '';
+    if (!openOverlay) return;
+    openOverlay.style.display = 'none';
+    openOverlay.innerHTML = '';
+    openOverlay = null;
 }
 
-/** Open the context menu at a point, e.g. from an overflow ("more") button. */
-export function showContextMenu(actions: ContextAction[], x: number, y: number): void {
+/**
+ * Open the context menu at a point, e.g. from an overflow ("more") button.
+ * `doc` is the window's document to open it in, by default the one the user
+ * last interacted with.
+ */
+export function showContextMenu(actions: ContextAction[], x: number, y: number, doc?: Document): void {
     if (actions.length === 0) return;
-    showMenu(actions, x, y);
+    showMenu(actions, x, y, doc ?? lastDocument ?? document);
 }
 
-function showMenu(actions: ContextAction[], x: number, y: number): void {
-    const el = getOrCreateOverlay();
+function showMenu(actions: ContextAction[], x: number, y: number, doc: Document): void {
+    closeMenu();
+    const el = getOrCreateOverlay(doc);
     el.innerHTML = '';
+    openOverlay = el;
 
     const itemEls: HTMLButtonElement[] = [];
 
     for (const action of actions) {
         if (action.separator) {
-            const hr = document.createElement('hr');
+            const hr = doc.createElement('hr');
             hr.className = 'ctx-menu-separator';
             el.appendChild(hr);
             continue;
         }
-        const btn = document.createElement('button');
+        const btn = doc.createElement('button');
         btn.type = 'button';
         btn.className = 'ctx-menu-item';
         if (action.danger) btn.classList.add('ctx-menu-item--danger');
@@ -91,16 +109,15 @@ function showMenu(actions: ContextAction[], x: number, y: number): void {
         itemEls.push(btn);
     }
 
-		// Position off-screen first to calculate its size
+    // Position off-screen first to calculate its size
     el.style.left = '-9999px';
     el.style.top = '-9999px';
     el.style.display = 'block';
 
     const rect = el.getBoundingClientRect();
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    el.style.left = `${Math.min(x, vw - rect.width - 8)}px`;
-    el.style.top = `${Math.min(y, vh - rect.height - 8)}px`;
+    const view = doc.defaultView ?? window;
+    el.style.left = `${Math.min(x, view.innerWidth - rect.width - 8)}px`;
+    el.style.top = `${Math.min(y, view.innerHeight - rect.height - 8)}px`;
 
     const handleKeydown = (e: KeyboardEvent): void => {
         if (e.key === 'Escape') {
@@ -109,14 +126,12 @@ function showMenu(actions: ContextAction[], x: number, y: number): void {
         }
         if (e.key === 'ArrowDown') {
             e.preventDefault();
-            const focused = document.activeElement;
-            const idx = itemEls.indexOf(focused as HTMLButtonElement);
+            const idx = itemEls.indexOf(doc.activeElement as HTMLButtonElement);
             itemEls[(idx + 1) % itemEls.length]?.focus();
         }
         if (e.key === 'ArrowUp') {
             e.preventDefault();
-            const focused = document.activeElement;
-            const idx = itemEls.indexOf(focused as HTMLButtonElement);
+            const idx = itemEls.indexOf(doc.activeElement as HTMLButtonElement);
             itemEls[(idx - 1 + itemEls.length) % itemEls.length]?.focus();
         }
     };
@@ -124,8 +139,23 @@ function showMenu(actions: ContextAction[], x: number, y: number): void {
     el.addEventListener('keydown', handleKeydown);
 }
 
-if (typeof document !== 'undefined') {
-    document.addEventListener('contextmenu', (e: MouseEvent) => {
+const attachedDocuments = new WeakSet<Document>();
+
+/**
+ * Listens for right-clicks in `doc`. The main document is attached on load;
+ * a desktop popout window attaches its own document when it opens.
+ */
+export function attachContextMenus(doc: Document): void {
+    if (attachedDocuments.has(doc)) return;
+    attachedDocuments.add(doc);
+    const view = doc.defaultView;
+
+    const remember = (): void => { lastDocument = doc; };
+    doc.addEventListener('pointerdown', remember, { capture: true });
+    doc.addEventListener('keydown', remember, { capture: true });
+
+    doc.addEventListener('contextmenu', (e: MouseEvent) => {
+        lastDocument = doc;
         if (isEditableTarget(e.target)) return;
         const el = findRegisteredAncestor(e.target);
         if (!el) return;
@@ -134,18 +164,22 @@ if (typeof document !== 'undefined') {
         if (!getActions) return;
         const actions = getActions();
         if (actions.length === 0) return;
-        showMenu(actions, e.clientX, e.clientY);
-    });
+        showMenu(actions, e.clientX, e.clientY, doc);
+    }, { capture: false });
 
-    document.addEventListener('click', () => {
+    doc.addEventListener('click', () => {
         closeMenu();
     }, { capture: true });
 
-    document.addEventListener('keydown', (e: KeyboardEvent) => {
+    doc.addEventListener('keydown', (e: KeyboardEvent) => {
         if (e.key === 'Escape') closeMenu();
     });
 
-    window.addEventListener('scroll', () => {
+    view?.addEventListener('scroll', () => {
         closeMenu();
     }, { passive: true });
+}
+
+if (typeof document !== 'undefined') {
+    attachContextMenus(document);
 }

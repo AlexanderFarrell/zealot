@@ -14,7 +14,7 @@ import {
     setNavigator,
     setRightSidebarHost,
     setToolHost,
-    setOpenInNewTabHandler,
+    setLinkOpeners,
     setTabHistoryController,
 } from '@websoil/engine';
 import { AddItemModal, CommandPaletteModal, ItemSearchModal, RightSidebar, default_side_button_entries, SideButtons } from '@zealot/ui';
@@ -117,7 +117,10 @@ class DesktopClient extends BaseElementEmpty {
         setDockHost(dockHost);
         dockHost.init(nav);
 
-        setOpenInNewTabHandler((path) => getDockHost().openInNewTab(path));
+        setLinkOpeners({
+            newTab: (path) => getDockHost().openInNewTab(path),
+            newWindow: (path) => getDockHost().openInNewWindow(path),
+        });
 
         setTabHistoryController({
             canGoBack: () => getDockHost().canGoBack(),

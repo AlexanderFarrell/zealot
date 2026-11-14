@@ -1,4 +1,4 @@
-import { getNavigator, openInNewTab, registerDropZone, registerContextMenu, Popups } from '@websoil/engine';
+import { AppPaths, getNavigator, registerDropZone, registerContextMenu, Popups, linkOpenActions, bindLinkOpening } from '@websoil/engine';
 import { AttributeAPI } from '@zealot/api/src/attribute';
 import { ItemAPI } from '@zealot/api/src/item';
 import type { Item } from '@zealot/domain/src/item';
@@ -36,6 +36,7 @@ function buildCard(item: Item, showStatus: boolean, showParent: boolean, onDrop?
     if (typeof cardStatus === 'string' && cardStatus !== '') card.dataset['status'] = cardStatus;
     card.draggable = true;
 
+    bindLinkOpening(card, () => AppPaths.itemId(item.ItemID));
     card.addEventListener('click', () => {
         getNavigator().openItemById(item.ItemID);
     });
@@ -64,8 +65,7 @@ function buildCard(item: Item, showStatus: boolean, showParent: boolean, onDrop?
 
     registerContextMenu(card, () => [
         { label: 'Open', onClick: () => getNavigator().openItemById(item.ItemID) },
-        { label: 'Open in New Tab', onClick: () => openInNewTab(`/item/${encodeURIComponent(item.Title)}`) },
-        { label: 'Open in New Window', onClick: () => window.open(`/item/${encodeURIComponent(item.Title)}`, '_blank', 'noopener,noreferrer') },
+        ...linkOpenActions(AppPaths.item(item.Title)),
         { label: 'Copy Link', onClick: () => {
             void navigator.clipboard.writeText(`${window.location.origin}/item/${encodeURIComponent(item.Title)}`);
             Popups.add('Link copied');

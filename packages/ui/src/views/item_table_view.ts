@@ -1,4 +1,4 @@
-import { getNavigator, openInNewTab, registerContextMenu, unregisterContextMenuIn, Popups } from '@websoil/engine';
+import { AppPaths, getNavigator, registerContextMenu, unregisterContextMenuIn, Popups, linkOpenActions, openFromEvent } from '@websoil/engine';
 import { ItemAPI } from '@zealot/api/src/item';
 import { ConfirmDialog } from '../common/confirm_dialog';
 import { icons } from '@zealot/content';
@@ -165,12 +165,20 @@ export class ItemTableView extends HTMLElement {
 
     private _buildItemRow(item: Item): HTMLTableRowElement {
         const row = document.createElement('tr');
+        const openElsewhere = (event: MouseEvent): boolean =>
+            !this._config?.onOpenItem && openFromEvent(event, AppPaths.itemId(item.ItemID));
         row.addEventListener('click', (event) => {
             if (this._isInteractiveTarget(event.target)) return;
+            if (openElsewhere(event)) return;
             const openItem = this._config?.onOpenItem ?? ((target: Item) => {
                 getNavigator().openItemById(target.ItemID);
             });
             openItem(item);
+        });
+
+        // Middle click, outside the inline editors.
+        row.addEventListener('auxclick', (event) => {
+            if (event.button === 1 && !this._isInteractiveTarget(event.target)) openElsewhere(event);
         });
 
         registerContextMenu(row, () => [
@@ -180,8 +188,7 @@ export class ItemTableView extends HTMLElement {
                 });
                 openItem(item);
             }},
-            { label: 'Open in New Tab', onClick: () => openInNewTab(`/item/${encodeURIComponent(item.Title)}`) },
-            { label: 'Open in New Window', onClick: () => window.open(`/item/${encodeURIComponent(item.Title)}`, '_blank', 'noopener,noreferrer') },
+            ...linkOpenActions(AppPaths.item(item.Title)),
             { label: 'Copy Link', onClick: () => {
                 void navigator.clipboard.writeText(`${window.location.origin}/item/${encodeURIComponent(item.Title)}`);
                 Popups.add('Link copied');
@@ -213,6 +220,7 @@ export class ItemTableView extends HTMLElement {
         navBtn.appendChild(navImg);
         navBtn.addEventListener('click', (event) => {
             event.stopPropagation();
+            if (openElsewhere(event)) return;
             const openItem = this._config?.onOpenItem ?? ((target: Item) => {
                 getNavigator().openItemById(target.ItemID);
             });

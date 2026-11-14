@@ -1,4 +1,4 @@
-import { Popups, getNavigator } from '@websoil/engine';
+import { AppPaths, Popups, getNavigator, registerLink } from '@websoil/engine';
 import { AttributeAPI } from '@zealot/api/src/attribute';
 import { ItemAPI } from '@zealot/api/src/item';
 import type { Item } from '@zealot/domain/src/item';
@@ -172,6 +172,7 @@ export class AttributeEditor extends HTMLElement {
                 event.stopPropagation();
                 getNavigator().openItemById(id);
             });
+            registerLink(chip, () => AppPaths.itemId(id));
             button.appendChild(chip);
             void itemApi.GetById(id).then((parent) => {
                 const title = parent.Title;

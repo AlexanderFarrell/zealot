@@ -13,6 +13,7 @@ import {
     mountPlannerCardList,
     parseYearCode,
     renderPlannerMessage,
+    plannerLink,
 } from './planner_shared';
 
 const attrApi = new AttributeAPI('/api');
@@ -51,19 +52,19 @@ export class AnnualPlannerScreen extends BaseElementEmpty {
                 {
                     iconURL: icons.back,
                     label: 'Previous Year',
-                    onClick: () => getNavigator().openPlanner('annual', formatYearCode(date.minus({ years: 1 }))),
+                    ...plannerLink('annual', formatYearCode(date.minus({ years: 1 }))),
                     onDrop: (id) => { void attrApi.set_value(id, 'Year', date.minus({ years: 1 }).year); },
                 },
                 {
                     iconURL: icons.sun,
                     label: 'This Year',
-                    onClick: () => getNavigator().openPlanner('annual'),
+                    ...plannerLink('annual'),
                     onDrop: (id) => { void attrApi.set_value(id, 'Year', currentYear().year); },
                 },
                 {
                     iconURL: icons.forward,
                     label: 'Next Year',
-                    onClick: () => getNavigator().openPlanner('annual', formatYearCode(date.plus({ years: 1 }))),
+                    ...plannerLink('annual', formatYearCode(date.plus({ years: 1 }))),
                     onDrop: (id) => { void attrApi.set_value(id, 'Year', date.plus({ years: 1 }).year); },
                 },
             ],

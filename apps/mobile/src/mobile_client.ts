@@ -7,6 +7,7 @@ import {
     registerNavigationCommands,
     registerToolCommands,
     setNavigator,
+    setLinkOpeners,
     setRightSidebarHost,
 } from '@websoil/engine';
 import { AddItemModal, ItemSearchModal, RightSidebar } from '@zealot/ui';
@@ -18,6 +19,8 @@ class MobileClient extends BaseElementEmpty {
     render() {
         const nav = new MobileNavigator();
         setNavigator(nav);
+        // Phones have no tabs or windows, so New Tab / New Window are hidden.
+        setLinkOpeners({});
         commands.runner.clear();
         registerNavigationCommands();
         registerToolCommands();

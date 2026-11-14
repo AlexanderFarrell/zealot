@@ -78,20 +78,6 @@ export function getNavigator(): Navigator {
     return _navigator;
 }
 
-let _openInNewTabHandler: ((path: string) => void) | null = null;
-
-export function setOpenInNewTabHandler(fn: (path: string) => void): void {
-    _openInNewTabHandler = fn;
-}
-
-export function openInNewTab(path: string): void {
-    if (_openInNewTabHandler) {
-        _openInNewTabHandler(path);
-    } else {
-        window.open(path, '_blank');
-    }
-}
-
 export interface TabHistoryController {
     canGoBack(): boolean;
     canGoForward(): boolean;

@@ -1,5 +1,5 @@
 import { createMobilePaneSwitch } from '../shell/mobile_pane_switch';
-import { AppSettings, BaseElementEmpty, Popups, commands, getNavigator, openInNewTab, getRightSidebarHost, registerContextMenu, showContextMenu, unregisterContextMenu, unregisterContextMenuIn, type ContextAction } from '@websoil/engine';
+import { AppSettings, BaseElementEmpty, Popups, commands, getNavigator, AppPaths, canOpenInNewTab, linkOpenActions, openInNewTab, getRightSidebarHost, registerContextMenu, showContextMenu, unregisterContextMenu, unregisterContextMenuIn, type ContextAction } from '@websoil/engine';
 import { ItemAPI } from '@zealot/api/src/item';
 import type { Item } from '@zealot/domain/src/item';
 import { ConfirmDialog } from '../common/confirm_dialog';
@@ -253,8 +253,8 @@ export class ItemScreen extends BaseElementEmpty {
                 const section = this.querySelector('.item-content') as HTMLElement | null;
                 if (section) section.style.display = content_visible ? 'block' : 'none';
             }},
-            { label: 'Open in New Tab', onClick: () => openInNewTab(window.location.pathname) },
-            { label: 'Open in New Window', onClick: () => window.open(window.location.href, '_blank', 'noopener,noreferrer') },
+            // This item's own path, not the window's: a popout or background tab has its own.
+            ...linkOpenActions(AppPaths.itemId(item.ItemID)),
             { label: 'Copy as Markdown', onClick: () => {
                 void navigator.clipboard.writeText(this.buildMarkdown(item));
                 Popups.add('Copied as Markdown');
@@ -367,7 +367,9 @@ export class ItemScreen extends BaseElementEmpty {
             void navigator.clipboard.writeText(window.location.href);
             Popups.add('Link copied');
         });
-        commands.runner.register('Item: Open in New Tab', [], () => openInNewTab(window.location.pathname));
+        if (canOpenInNewTab()) {
+            commands.runner.register('Item: Open in New Tab', [], () => openInNewTab(AppPaths.itemId(item.ItemID)));
+        }
         commands.runner.register('Item: Toggle Content', [], () => {
             content_visible = !content_visible;
             const section = this.querySelector('.item-content') as HTMLElement | null;
@@ -430,9 +432,11 @@ export class ItemScreen extends BaseElementEmpty {
             Popups.add('Link copied');
         }, true));
 
-        row.appendChild(makeBtn(icons.expand, 'Open in New Tab', () => {
-            openInNewTab(window.location.pathname);
-        }, true));
+        if (canOpenInNewTab()) {
+            row.appendChild(makeBtn(icons.expand, 'Open in New Tab', () => {
+                openInNewTab(AppPaths.itemId(item.ItemID));
+            }, true));
+        }
 
         row.appendChild(makeBtn(icons.edit, 'Toggle Content', () => {
             content_visible = !content_visible;

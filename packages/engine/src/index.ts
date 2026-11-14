@@ -9,17 +9,18 @@ import { Popups } from './ui/popups';
 import * as graphs from './ui/graphs';
 import { Hotkey, CTRL_OR_META_KEY, ALT_KEY, SHIFT_KEY } from './ui/hotkeys';
 import { ModalCommands } from './ui/modal_commands';
-import { NavigationCommands, setNavigator, getNavigator, registerNavigationCommands, setOpenInNewTabHandler, openInNewTab, setTabHistoryController, getTabHistoryController } from './ui/navigator';
+import { NavigationCommands, setNavigator, getNavigator, registerNavigationCommands, setTabHistoryController, getTabHistoryController } from './ui/navigator';
 import { ToolCommands, getToolHost, registerToolCommands, setToolHost } from './ui/tool_host';
 import { setRightSidebarHost, getRightSidebarHost } from './ui/right_sidebar_host';
 import { MobilePaneState } from './mobile_pane';
 import { registerDropZone, unregisterDropZone, unregisterDropZonesIn } from './ui/drag_drop';
-import { registerContextMenu, unregisterContextMenu, unregisterContextMenuIn, showContextMenu } from './ui/context_menu';
+import { registerContextMenu, unregisterContextMenu, unregisterContextMenuIn, showContextMenu, attachContextMenus } from './ui/context_menu';
 import { AppSettings } from './settings';
 import { setDesktopMode, getDesktopMode, getRemoteHost } from './desktop_mode';
 import { logInfo, logError } from './log';
 import { ZoomCommands, ZOOM_STEPS, ZOOM_DEFAULT, getZoom, setZoom, zoomIn, zoomOut, resetZoom, canZoomIn, canZoomOut, onZoomChange, initZoom, registerZoomCommands } from './ui/zoom';
 import { attach_hotkeys } from './ui/hotkeys';
+import { setLinkOpeners, canOpenInNewTab, canOpenInNewWindow, openInNewTab, openInNewWindow, AppPaths, linkOpenActions, linkTarget, openFromEvent, bindLinkOpening, registerLink } from './ui/link_opening';
 
 export {
     api,
@@ -61,8 +62,17 @@ export {
     setNavigator,
     getNavigator,
     registerNavigationCommands,
-    setOpenInNewTabHandler,
+    setLinkOpeners,
+    canOpenInNewTab,
+    canOpenInNewWindow,
     openInNewTab,
+    openInNewWindow,
+    AppPaths,
+    linkOpenActions,
+    linkTarget,
+    openFromEvent,
+    bindLinkOpening,
+    registerLink,
     setTabHistoryController,
     getTabHistoryController,
     ToolCommands,
@@ -79,6 +89,7 @@ export {
     unregisterContextMenu,
     unregisterContextMenuIn,
     showContextMenu,
+    attachContextMenus,
     ZoomCommands,
     ZOOM_STEPS,
     ZOOM_DEFAULT,
@@ -104,3 +115,4 @@ export type { RightSidebarHost, SideViewMeta } from './ui/right_sidebar_host'
 export type { MobilePane, MobileSide } from './mobile_pane'
 export type { Settings, ItemActionsMode, InterfaceSize, StartScreen } from './settings'
 export type { DesktopMode } from './desktop_mode'
+export type { LinkOpeners } from './ui/link_opening'

@@ -4,6 +4,8 @@
   "app": {
     "windows": [
       {
+        "label": "main",
+        "create": false,
         "title": "Zealot Dev",
         "width": 1280,
         "height": 800,

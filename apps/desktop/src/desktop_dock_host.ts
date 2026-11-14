@@ -1,6 +1,6 @@
 import { DockviewComponent } from 'dockview-core';
 import type { IContentRenderer, GroupPanelPartInitParameters } from 'dockview-core';
-import { attach_hotkeys, getRightSidebarHost, getZoom, onZoomChange } from '@websoil/engine';
+import { attach_hotkeys, attachContextMenus, getRightSidebarHost, getZoom, onZoomChange } from '@websoil/engine';
 import type { DesktopNavigator } from './desktop_navigator';
 
 interface PanelParams {
@@ -89,11 +89,17 @@ export class DesktopDockHost extends HTMLElement {
         // Detect when a tab is dragged outside all drop targets and open it as an OS window.
         this._dockview.api.onWillDragPanel((event) => {
             const panel = event.panel;
+            // A private type instead of dockview's empty text/plain, which Finder
+            // accepted as a text clipping, so the drop never counted as "nowhere".
+            event.nativeEvent.dataTransfer?.setData('application/x-zealot-tab', panel.id);
             event.nativeEvent.target?.addEventListener('dragend', (e) => {
                 const de = e as DragEvent;
                 if (de.dataTransfer?.dropEffect === 'none' && this._dockview) {
+                    // The desktop shell places it under the cursor (see open_popout in lib.rs);
+                    // only the size is taken from here.
                     void this._dockview.api.addPopoutGroup(panel, {
-                        position: { left: de.screenX - 40, top: de.screenY - 20, width: 900, height: 700 },
+                        popoutUrl: '/popout.html?at=cursor',
+                        position: { left: 0, top: 0, width: 900, height: 700 },
                     });
                 }
             }, { once: true });
@@ -131,7 +137,11 @@ export class DesktopDockHost extends HTMLElement {
 
         // Popout windows are separate documents the main window renders into, so
         // native zoom can't reach them: give them the same zoom level and hotkeys.
-        this._dockview.api.onDidLayoutChange(() => this.syncPopouts());
+        this._dockview.api.onDidLayoutChange(() => {
+            this.syncPopouts();
+            // After the move that emptied it has finished.
+            setTimeout(() => this.closeEmptyPopouts(), 0);
+        });
         onZoomChange(() => this.syncPopouts());
 
         this.openInNewTab('/');
@@ -149,7 +159,37 @@ export class DesktopDockHost extends HTMLElement {
             if (!this.hotkeyDocs.has(doc)) {
                 this.hotkeyDocs.add(doc);
                 attach_hotkeys(doc);
+                attachContextMenus(doc);
             }
+        }
+    }
+
+    // Popout groups that have held a tab; a new popout is empty until its tab moves in.
+    private readonly filledPopouts = new WeakSet<object>();
+
+    /**
+     * Closes a popout window once its last tab is dragged out. dockview only
+     * shows an empty group there, and its own window.close() does nothing in
+     * Tauri (wry ignores WebKit's close request), so the OS window is closed
+     * by its Tauri label, which the popout's Tauri metadata carries.
+     */
+    private closeEmptyPopouts(): void {
+        const dockview = this._dockview;
+        if (!dockview) return;
+        for (const group of dockview.api.groups) {
+            if (group.api.location.type !== 'popout') continue;
+            if (group.panels.length > 0) {
+                this.filledPopouts.add(group);
+                continue;
+            }
+            if (!this.filledPopouts.has(group)) continue;
+            const label = popoutLabel(group.element.ownerDocument.defaultView);
+            // Without a label the window can't be closed; leave the group rather than a blank window.
+            if (!label) continue;
+            dockview.api.removeGroup(group);
+            void import('@tauri-apps/api/webviewWindow')
+                .then(({ WebviewWindow }) => WebviewWindow.getByLabel(label))
+                .then((win) => win?.close());
         }
     }
 
@@ -250,6 +290,25 @@ export class DesktopDockHost extends HTMLElement {
         });
     }
 
+    // A new window is a dock popout: the same tab, moved into its own OS window,
+    // so it shares the app's state and can be dragged back into the dock.
+    openInNewWindow(path: string): void {
+        if (!this._dockview) return;
+        const id = crypto.randomUUID();
+        const panel = this._dockview.api.addPanel({
+            id,
+            component: 'zealot',
+            title: '…',
+            params: { path } satisfies PanelParams,
+            // Added behind the active tab, so it stays a background tab if the popout fails.
+            inactive: true,
+        });
+        // Placed by the desktop shell beside the main window; only the size is used.
+        void this._dockview.api.addPopoutGroup(panel, {
+            position: { left: 0, top: 0, width: 1000, height: 760 },
+        });
+    }
+
     renderPath(el: HTMLElement, path: string, api: GroupPanelPartInitParameters['api']): void {
         if (!this._navigator) return;
         this._navigator.renderInto(el, path, (title) => {
@@ -273,3 +332,11 @@ export function setDockHost(h: DesktopDockHost): void { _dockHost = h; }
 export function getDockHost(): DesktopDockHost { return _dockHost!; }
 
 customElements.define('desktop-dock-host', DesktopDockHost);
+
+type TauriWindow = Window & { __TAURI_INTERNALS__?: { metadata?: { currentWindow?: { label?: string } } } };
+
+/** The Tauri label of a popout window ("popout-N"), or null when it isn't one. */
+function popoutLabel(win: Window | null): string | null {
+    const label = (win as TauriWindow | null)?.__TAURI_INTERNALS__?.metadata?.currentWindow?.label;
+    return label?.startsWith('popout-') ? label : null;
+}
