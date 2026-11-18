@@ -183,7 +183,7 @@ async fn seed_postgres(pool: &PgPool) {
     .await
     .unwrap();
     for (title, content, heading) in ROWS {
-        let item_id: i32 = sqlx::query_scalar(
+        let item_id: i64 = sqlx::query_scalar(
             "INSERT INTO item (title, content, account_id) VALUES ($1, $2, 1) RETURNING item_id",
         )
         .bind(title)

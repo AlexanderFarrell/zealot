@@ -24,8 +24,8 @@ impl AttributePostgresRepo {
 
 #[derive(sqlx::FromRow)]
 struct AttributeKindRow {
-    kind_id: i32,
-    account_id: Option<i32>,
+    kind_id: i64,
+    account_id: Option<i64>,
     key: String,
     description: String,
     base_type: String,
@@ -285,7 +285,7 @@ impl AttributeRepo for AttributePostgresRepo {
                 sqlx::query_as::<_, AttributeKindRow>(
                     "SELECT kind_id, account_id, key, description, base_type, config, is_system
                      FROM attribute_kind
-                     WHERE key = $1 AND (account_id = $2 OR is_system = true)",
+                     WHERE key = $1 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2) OR is_system = true)",
                 )
                 .bind(&key)
                 .bind(account_id_val)
@@ -311,7 +311,7 @@ impl AttributeRepo for AttributePostgresRepo {
                 sqlx::query_as::<_, AttributeKindRow>(
                     "SELECT kind_id, account_id, key, description, base_type, config, is_system
                      FROM attribute_kind
-                     WHERE kind_id = $1 AND (account_id = $2 OR is_system = true)",
+                     WHERE kind_id = $1 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2) OR is_system = true)",
                 )
                 .bind(id_val)
                 .bind(account_id_val)
@@ -335,7 +335,7 @@ impl AttributeRepo for AttributePostgresRepo {
                 let rows = sqlx::query_as::<_, AttributeKindRow>(
                     "SELECT kind_id, account_id, key, description, base_type, config, is_system
                      FROM attribute_kind
-                     WHERE account_id = $1 OR is_system = true",
+                     WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1) OR is_system = true",
                 )
                 .bind(account_id_val)
                 .fetch_all(&pool)
@@ -384,8 +384,8 @@ impl AttributeRepo for AttributePostgresRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 sqlx::query_as::<_, AttributeKindRow>(
-                    "INSERT INTO attribute_kind (account_id, key, description, base_type, config, is_system)
-                     VALUES ($1, $2, $3, $4, $5::jsonb, false)
+                    "INSERT INTO attribute_kind (account_id, key, description, base_type, config, is_system, scope_id)
+                     VALUES ($1, $2, $3, $4, $5::jsonb, false, (SELECT scope_id FROM scope_member WHERE account_id = $1 AND role = 'owner' ORDER BY scope_id LIMIT 1))
                      RETURNING kind_id, account_id, key, description, base_type, config, is_system",
                 )
                 .bind(account_id_val)
@@ -425,7 +425,7 @@ impl AttributeRepo for AttributePostgresRepo {
                          description = COALESCE($2, description),
                          base_type = COALESCE($3, base_type),
                          config = COALESCE($4::jsonb, config)
-                     WHERE kind_id = $5 AND account_id = $6
+                     WHERE kind_id = $5 AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $6)
                      RETURNING kind_id, account_id, key, description, base_type, config, is_system",
                 )
                 .bind(key)
@@ -454,7 +454,7 @@ impl AttributeRepo for AttributePostgresRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 sqlx::query_scalar::<_, i64>(
-                    "SELECT COUNT(*) FROM item WHERE account_id = $2 AND item_id IN (SELECT item_id FROM attribute WHERE key = $1 UNION SELECT item_id FROM attribute_list_value WHERE key = $1)",
+                    "SELECT COUNT(*) FROM item WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2) AND item_id IN (SELECT item_id FROM attribute WHERE key = $1 UNION SELECT item_id FROM attribute_list_value WHERE key = $1)",
                 )
                 .bind(&key)
                 .bind(account_id_val)
@@ -479,7 +479,7 @@ impl AttributeRepo for AttributePostgresRepo {
                 let mut tx = pool.begin().await.map_err(RepoError::from)?;
                 for table in ["attribute", "attribute_list_value"] {
                     sqlx::query(&format!(
-                        "DELETE FROM {table} WHERE key = $1 AND item_id IN (SELECT item_id FROM item WHERE account_id = $2)"
+                        "DELETE FROM {table} WHERE key = $1 AND item_id IN (SELECT item_id FROM item WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2))"
                     ))
                     .bind(&key)
                     .bind(account_id_val)
@@ -498,7 +498,7 @@ impl AttributeRepo for AttributePostgresRepo {
         let pool = self.pool.clone();
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
-                sqlx::query("DELETE FROM attribute_kind WHERE key = $1 AND account_id = $2")
+                sqlx::query("DELETE FROM attribute_kind WHERE key = $1 AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2)")
                     .bind(&key)
                     .bind(account_id_val)
                     .execute(&pool)

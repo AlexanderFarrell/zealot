@@ -22,26 +22,26 @@ impl RepeatPostgresRepo {
 
 #[derive(sqlx::FromRow)]
 struct RepeatItemRow {
-    item_id: i32,
+    item_id: i64,
 }
 
 #[derive(sqlx::FromRow)]
 struct RepeatEntryRow {
-    item_id: i32,
+    item_id: i64,
     status: String,
     comment: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
 struct RepeatItemScheduleRow {
-    item_id: i32,
+    item_id: i64,
     schedule: String,
     end_date: Option<NaiveDate>,
 }
 
 #[derive(sqlx::FromRow)]
 struct RepeatEntryWithDateRow {
-    item_id: i32,
+    item_id: i64,
     date: NaiveDate,
     status: String,
     comment: Option<String>,
@@ -72,7 +72,7 @@ impl RepeatRepo for RepeatPostgresRepo {
                      JOIN item_type it ON it.type_id = lnk.type_id
                      JOIN attribute sched ON sched.item_id = i.item_id
                          AND sched.key = 'Schedule'
-                     WHERE i.account_id = $1
+                     WHERE i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1)
                        AND it.name = 'Repeat'
                        AND SUBSTR(sched.value_text, $2, 1) = '1'
                        AND NOT EXISTS (
@@ -93,7 +93,7 @@ impl RepeatRepo for RepeatPostgresRepo {
                     return Ok(Vec::new());
                 }
 
-                let item_ids: Vec<i32> = item_rows.iter().map(|r| r.item_id).collect();
+                let item_ids: Vec<i64> = item_rows.iter().map(|r| r.item_id).collect();
 
                 // Batch-fetch existing repeat_entry records for these items on this date.
                 let placeholders = (1..=item_ids.len())
@@ -105,7 +105,7 @@ impl RepeatRepo for RepeatPostgresRepo {
                      FROM repeat_entry re
                      JOIN item i ON i.item_id = re.item_id
                      WHERE re.date = $1
-                       AND i.account_id = $2
+                       AND i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2)
                        AND re.item_id IN ({placeholders})"
                 );
 
@@ -178,7 +178,7 @@ impl RepeatRepo for RepeatPostgresRepo {
                          AND sched.key = 'Schedule'
                      LEFT JOIN attribute ed ON ed.item_id = i.item_id
                          AND ed.key = 'End Date'
-                     WHERE i.account_id = $1
+                     WHERE i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1)
                        AND it.name = 'Repeat'
                        AND (ed.value_date IS NULL OR ed.value_date::date >= $2)",
                 )
@@ -192,7 +192,7 @@ impl RepeatRepo for RepeatPostgresRepo {
                     return Ok(Vec::new());
                 }
 
-                let item_ids: Vec<i32> = item_rows.iter().map(|r| r.item_id).collect();
+                let item_ids: Vec<i64> = item_rows.iter().map(|r| r.item_id).collect();
 
                 // Query 2: all repeat_entry rows in the date range for those items.
                 let placeholders = (1..=item_ids.len())
@@ -204,7 +204,7 @@ impl RepeatRepo for RepeatPostgresRepo {
                      FROM repeat_entry re
                      JOIN item i ON i.item_id = re.item_id
                      WHERE re.date BETWEEN $1 AND $2
-                       AND i.account_id = $3
+                       AND i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $3)
                        AND re.item_id IN ({placeholders})"
                 );
                 let mut entry_query = sqlx::query_as::<_, RepeatEntryWithDateRow>(&entry_sql)
@@ -291,8 +291,8 @@ impl RepeatRepo for RepeatPostgresRepo {
                 // Bind `item_id` as i64, like every other call site of this
                 // SQL text: sqlx caches statements per connection by text, so
                 // an i32 here poisons comment_postgres::add_comment (Z199).
-                let exists: Option<i32> = sqlx::query_scalar(
-                    "SELECT item_id FROM item WHERE item_id = $1 AND account_id = $2",
+                let exists: Option<i64> = sqlx::query_scalar(
+                    "SELECT item_id FROM item WHERE item_id = $1 AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2)",
                 )
                 .bind(item_id_val)
                 .bind(account_id_val)

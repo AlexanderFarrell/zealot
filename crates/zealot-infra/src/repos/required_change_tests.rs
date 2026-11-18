@@ -694,8 +694,8 @@ async fn requirement_changes_on_postgres() {
     let type_id = i64::from(thing.type_id);
     for item in 1..=3i64 {
         sqlx::query("INSERT INTO item_item_type_link (item_id, type_id) VALUES ($1, $2)")
-            .bind(item as i32)
-            .bind(type_id as i32)
+            .bind(item)
+            .bind(type_id)
             .execute(&pool)
             .await
             .unwrap();
@@ -749,7 +749,7 @@ async fn requirement_changes_on_postgres() {
         "INSERT INTO item_type_attribute_kind_link (attribute_kind_id, item_type_id)
          SELECT kind_id, $1 FROM attribute_kind WHERE key = 'Rating'",
     )
-    .bind(type_id as i32)
+    .bind(type_id)
     .execute(&pool)
     .await
     .unwrap();

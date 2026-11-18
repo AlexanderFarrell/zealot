@@ -73,7 +73,7 @@ impl CommentRepo for CommentSqliteRepo {
                     "SELECT c.comment_id, c.item_id, c.time, c.content
                      FROM comment c
                      JOIN item i ON i.item_id = c.item_id
-                     WHERE i.account_id = ?
+                     WHERE i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)
                        AND c.time >= ? AND c.time < ?
                      ORDER BY c.time ASC",
                 )
@@ -100,7 +100,7 @@ impl CommentRepo for CommentSqliteRepo {
                     "SELECT c.comment_id, c.item_id, c.time, c.content
                      FROM comment c
                      JOIN item i ON i.item_id = c.item_id
-                     WHERE c.item_id = ? AND i.account_id = ?
+                     WHERE c.item_id = ? AND i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)
                      ORDER BY c.time ASC",
                 )
                 .bind(item_id_val)
@@ -129,7 +129,7 @@ impl CommentRepo for CommentSqliteRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 // Verify the item belongs to this account before inserting.
                 let exists: Option<i64> = sqlx::query_scalar(
-                    "SELECT item_id FROM item WHERE item_id = ? AND account_id = ?",
+                    "SELECT item_id FROM item WHERE item_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)",
                 )
                 .bind(item_id_val)
                 .bind(account_id_val)
@@ -177,7 +177,7 @@ impl CommentRepo for CommentSqliteRepo {
                          content = COALESCE(?, content),
                          last_updated = strftime('%s', 'now')
                      WHERE comment_id = ?
-                       AND item_id IN (SELECT item_id FROM item WHERE account_id = ?)",
+                       AND item_id IN (SELECT item_id FROM item WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?))",
                 )
                 .bind(new_timestamp)
                 .bind(new_content)
@@ -191,7 +191,7 @@ impl CommentRepo for CommentSqliteRepo {
                     "SELECT c.comment_id, c.item_id, c.time, c.content
                      FROM comment c
                      JOIN item i ON i.item_id = c.item_id
-                     WHERE c.comment_id = ? AND i.account_id = ?",
+                     WHERE c.comment_id = ? AND i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)",
                 )
                 .bind(comment_id_val)
                 .bind(account_id_val)
@@ -214,7 +214,7 @@ impl CommentRepo for CommentSqliteRepo {
                 sqlx::query(
                     "DELETE FROM comment
                      WHERE comment_id = ?
-                       AND item_id IN (SELECT item_id FROM item WHERE account_id = ?)",
+                       AND item_id IN (SELECT item_id FROM item WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?))",
                 )
                 .bind(comment_id_val)
                 .bind(account_id_val)

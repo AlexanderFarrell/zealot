@@ -7,7 +7,7 @@ use zealot_domain::{
 
 #[derive(sqlx::FromRow)]
 struct AccountRow {
-    account_id: i32,
+    account_id: i64,
     username: String,
     email: String,
     given_name: String,
@@ -34,7 +34,7 @@ fn row_to_account(row: AccountRow) -> Result<Account, RepoError> {
 
 #[derive(sqlx::FromRow)]
 struct ApiKeyRow {
-    api_key_id: i32,
+    api_key_id: i64,
     label: String,
     created_at: String,
 }
@@ -154,12 +154,25 @@ impl AccountRepo for AccountPostgresRepo {
         let id_val = i64::from(*account_id);
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
+                let mut tx = self.pool.begin().await.map_err(RepoError::from)?;
+                // Scopes this account owns alone go with it; a shared scope stays.
+                sqlx::query(
+                    "DELETE FROM scope WHERE scope_id IN (
+                         SELECT m.scope_id FROM scope_member m
+                         WHERE m.account_id = $1 AND m.role = 'owner'
+                           AND NOT EXISTS (SELECT 1 FROM scope_member o
+                                           WHERE o.scope_id = m.scope_id AND o.account_id <> m.account_id))",
+                )
+                .bind(id_val)
+                .execute(&mut *tx)
+                .await
+                .map_err(RepoError::from)?;
                 sqlx::query("DELETE FROM account WHERE account_id = $1")
                     .bind(id_val)
-                    .execute(&self.pool)
+                    .execute(&mut *tx)
                     .await
-                    .map(|_| ())
-                    .map_err(RepoError::from)
+                    .map_err(RepoError::from)?;
+                tx.commit().await.map_err(RepoError::from)
             })
         })
     }

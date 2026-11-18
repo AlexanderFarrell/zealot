@@ -45,11 +45,11 @@ impl ItemViewRepo for ItemViewPostgresRepo {
 
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
-                let rows = sqlx::query_as::<_, (i32, i64)>(
+                let rows = sqlx::query_as::<_, (i64, i64)>(
                     "SELECT iv.item_id, COUNT(*) as cnt
                      FROM item_view iv
                      INNER JOIN item i ON i.item_id = iv.item_id
-                     WHERE i.account_id = $1 AND ($2 OR NOT EXISTS (SELECT 1 FROM attribute a WHERE a.item_id = i.item_id AND a.key = 'Archived' AND a.value_int = 1))
+                     WHERE i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1) AND ($2 OR NOT EXISTS (SELECT 1 FROM attribute a WHERE a.item_id = i.item_id AND a.key = 'Archived' AND a.value_int = 1))
                      GROUP BY iv.item_id
                      ORDER BY cnt DESC
                      LIMIT $3",
