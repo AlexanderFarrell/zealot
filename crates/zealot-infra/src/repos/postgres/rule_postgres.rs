@@ -66,7 +66,7 @@ impl RuleRepo for RulePostgresRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 let rows = sqlx::query_as::<_, RuleRow>(&format!(
-                    "SELECT {SELECT_COLS} FROM rule WHERE account_id = $1 ORDER BY rule_id ASC"
+                    "SELECT {SELECT_COLS} FROM rule WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1) ORDER BY rule_id ASC"
                 ))
                 .bind(account_id_val)
                 .fetch_all(&pool)
@@ -84,7 +84,7 @@ impl RuleRepo for RulePostgresRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 let row = sqlx::query_as::<_, RuleRow>(&format!(
-                    "SELECT {SELECT_COLS} FROM rule WHERE rule_id = $1 AND account_id = $2"
+                    "SELECT {SELECT_COLS} FROM rule WHERE rule_id = $1 AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2)"
                 ))
                 .bind(rule_id_val)
                 .bind(account_id_val)
@@ -133,7 +133,7 @@ impl RuleRepo for RulePostgresRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 let rows = sqlx::query_as::<_, RuleRow>(&format!(
                     "SELECT {SELECT_COLS} FROM rule
-                     WHERE enabled = true AND trigger_kind = $1 AND account_id = $2
+                     WHERE enabled = true AND trigger_kind = $1 AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2)
                      ORDER BY rule_id ASC"
                 ))
                 .bind(&trigger_kind)
@@ -160,8 +160,8 @@ impl RuleRepo for RulePostgresRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 let row = sqlx::query_as::<_, RuleRow>(&format!(
-                    "INSERT INTO rule (account_id, name, description, trigger_kind, trigger_config, script, enabled, created_at)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                    "INSERT INTO rule (account_id, name, description, trigger_kind, trigger_config, script, enabled, created_at, scope_id)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT scope_id FROM scope_member WHERE account_id = $1 AND role = 'owner' ORDER BY scope_id LIMIT 1))
                      RETURNING {SELECT_COLS}"
                 ))
                 .bind(account_id_val)
@@ -210,7 +210,7 @@ impl RuleRepo for RulePostgresRepo {
                          trigger_config = COALESCE($4, trigger_config),
                          script         = COALESCE($5, script),
                          enabled        = COALESCE($6, enabled)
-                     WHERE rule_id = $7 AND account_id = $8",
+                     WHERE rule_id = $7 AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $8)",
                 )
                 .bind(new_name)
                 .bind(new_description)
@@ -225,7 +225,7 @@ impl RuleRepo for RulePostgresRepo {
                 .map_err(RepoError::from)?;
 
                 let row = sqlx::query_as::<_, RuleRow>(&format!(
-                    "SELECT {SELECT_COLS} FROM rule WHERE rule_id = $1 AND account_id = $2"
+                    "SELECT {SELECT_COLS} FROM rule WHERE rule_id = $1 AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2)"
                 ))
                 .bind(rule_id_val)
                 .bind(account_id_val)
@@ -243,7 +243,7 @@ impl RuleRepo for RulePostgresRepo {
         let pool = self.pool.clone();
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
-                sqlx::query("DELETE FROM rule WHERE rule_id = $1 AND account_id = $2")
+                sqlx::query("DELETE FROM rule WHERE rule_id = $1 AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2)")
                     .bind(rule_id_val)
                     .bind(account_id_val)
                     .execute(&pool)

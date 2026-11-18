@@ -62,7 +62,7 @@ impl StatisticRepo for StatisticSqliteRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 let row = sqlx::query_as::<_, StatisticRow>(&format!(
-                    "{SELECT} WHERE statistic_entry_id = ? AND account_id = ?"
+                    "{SELECT} WHERE statistic_entry_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)"
                 ))
                 .bind(entry_id)
                 .bind(account_id)
@@ -89,7 +89,7 @@ impl StatisticRepo for StatisticSqliteRepo {
         let end = end.map(|v| v.timestamp());
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
-            let rows = sqlx::query_as::<_, StatisticRow>(&format!("{SELECT} WHERE item_id = ? AND account_id = ? AND (? IS NULL OR occurred_at >= ?) AND (? IS NULL OR occurred_at < ?) ORDER BY occurred_at DESC, statistic_entry_id DESC LIMIT ? OFFSET ?"))
+            let rows = sqlx::query_as::<_, StatisticRow>(&format!("{SELECT} WHERE item_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND (? IS NULL OR occurred_at >= ?) AND (? IS NULL OR occurred_at < ?) ORDER BY occurred_at DESC, statistic_entry_id DESC LIMIT ? OFFSET ?"))
                 .bind(item_id).bind(account_id).bind(start).bind(start).bind(end).bind(end).bind(limit).bind(offset).fetch_all(&pool).await?;
             rows.into_iter().map(to_core).collect()
         })
@@ -110,7 +110,7 @@ impl StatisticRepo for StatisticSqliteRepo {
         let end = end.map(|v| v.timestamp());
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
-            let rows = sqlx::query_as::<_, StatisticRow>(&format!("{SELECT} WHERE item_id = ? AND account_id = ? AND (? IS NULL OR occurred_at >= ?) AND (? IS NULL OR occurred_at < ?) ORDER BY occurred_at ASC, statistic_entry_id ASC"))
+            let rows = sqlx::query_as::<_, StatisticRow>(&format!("{SELECT} WHERE item_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND (? IS NULL OR occurred_at >= ?) AND (? IS NULL OR occurred_at < ?) ORDER BY occurred_at ASC, statistic_entry_id ASC"))
                 .bind(item_id).bind(account_id).bind(start).bind(start).bind(end).bind(end).fetch_all(&pool).await?;
             rows.into_iter().map(to_core).collect()
         })
@@ -133,7 +133,7 @@ impl StatisticRepo for StatisticSqliteRepo {
         let occurred_at = occurred_at.timestamp();
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
-            let row = sqlx::query_as::<_, StatisticRow>("INSERT INTO statistic_entry (item_id, account_id, value, occurred_at, related_item_id, comment) VALUES (?, ?, ?, ?, ?, ?) RETURNING statistic_entry_id, item_id, value, occurred_at, related_item_id, comment, created_at, updated_at")
+            let row = sqlx::query_as::<_, StatisticRow>("INSERT INTO statistic_entry (item_id, account_id, value, occurred_at, related_item_id, comment, scope_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT scope_id FROM item WHERE item_id = ?1 AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?2))) RETURNING statistic_entry_id, item_id, value, occurred_at, related_item_id, comment, created_at, updated_at")
                 .bind(item_id).bind(account_id).bind(value).bind(occurred_at).bind(related).bind(comment).fetch_one(&pool).await?;
             to_core(row)
         })
@@ -156,7 +156,7 @@ impl StatisticRepo for StatisticSqliteRepo {
         let occurred_at = occurred_at.timestamp();
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
-            let row = sqlx::query_as::<_, StatisticRow>("UPDATE statistic_entry SET value = ?, occurred_at = ?, related_item_id = ?, comment = ?, updated_at = strftime('%s', 'now') WHERE statistic_entry_id = ? AND account_id = ? RETURNING statistic_entry_id, item_id, value, occurred_at, related_item_id, comment, created_at, updated_at")
+            let row = sqlx::query_as::<_, StatisticRow>("UPDATE statistic_entry SET value = ?, occurred_at = ?, related_item_id = ?, comment = ?, updated_at = strftime('%s', 'now') WHERE statistic_entry_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) RETURNING statistic_entry_id, item_id, value, occurred_at, related_item_id, comment, created_at, updated_at")
                 .bind(value).bind(occurred_at).bind(related).bind(comment).bind(entry_id).bind(account_id).fetch_optional(&pool).await?;
             row.map(to_core).transpose()
         })
@@ -170,7 +170,7 @@ impl StatisticRepo for StatisticSqliteRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 let result = sqlx::query(
-                    "DELETE FROM statistic_entry WHERE statistic_entry_id = ? AND account_id = ?",
+                    "DELETE FROM statistic_entry WHERE statistic_entry_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)",
                 )
                 .bind(entry_id)
                 .bind(account_id)

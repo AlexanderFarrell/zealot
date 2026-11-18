@@ -21,7 +21,7 @@ impl ItemPostgresRepo {
 
 #[derive(sqlx::FromRow)]
 struct ItemRow {
-    item_id: i32,
+    item_id: i64,
     title: String,
     content: String,
     created_at: i64,
@@ -52,7 +52,7 @@ async fn fetch_items_by_ids(
     let id_vals: Vec<i64> = item_ids.iter().map(|id| i64::from(*id)).collect();
     let rows = sqlx::query_as::<_, ItemRow>(
         "SELECT item_id, title, content, extract(epoch from created_at)::bigint AS created_at, extract(epoch from updated_at)::bigint AS updated_at FROM item
-         WHERE account_id = $1 AND item_id = ANY($2)",
+         WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1) AND item_id = ANY($2)",
     )
     .bind(account_id)
     .bind(&id_vals)
@@ -85,7 +85,7 @@ impl ItemRepo for ItemPostgresRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 let row = sqlx::query_as::<_, ItemRow>(
                     "SELECT item_id, title, content, extract(epoch from created_at)::bigint AS created_at, extract(epoch from updated_at)::bigint AS updated_at FROM item
-                     WHERE item_id = $1 AND account_id = $2",
+                     WHERE item_id = $1 AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2)",
                 )
                 .bind(item_id_val)
                 .bind(account_id_val)
@@ -126,7 +126,7 @@ impl ItemRepo for ItemPostgresRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 let rows = sqlx::query_as::<_, ItemRow>(
                     "SELECT item_id, title, content, extract(epoch from created_at)::bigint AS created_at, extract(epoch from updated_at)::bigint AS updated_at FROM item
-                     WHERE title = $1 AND account_id = $2",
+                     WHERE title = $1 AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2)",
                 )
                 .bind(&title)
                 .bind(account_id_val)
@@ -156,7 +156,7 @@ impl ItemRepo for ItemPostgresRepo {
                     let rows = sqlx::query_as::<_, ItemRow>(
                         "SELECT i.item_id, i.title, i.content, extract(epoch from i.created_at)::bigint AS created_at, extract(epoch from i.updated_at)::bigint AS updated_at FROM item i
                          LEFT JOIN (SELECT item_id, COUNT(*) as view_count FROM item_view GROUP BY item_id) iv ON iv.item_id = i.item_id
-                         WHERE i.title ILIKE '%' AND i.account_id = $1
+                         WHERE i.title ILIKE '%' AND i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1)
                          ORDER BY COALESCE(iv.view_count, 0) DESC, i.item_id DESC LIMIT $2 OFFSET $3",
                     )
                     .bind(account_id_val)
@@ -179,7 +179,7 @@ impl ItemRepo for ItemPostgresRepo {
                 let rows = sqlx::query_as::<_, ItemRow>(
                     "SELECT i.item_id, i.title, i.content, extract(epoch from i.created_at)::bigint AS created_at, extract(epoch from i.updated_at)::bigint AS updated_at FROM item i
                      LEFT JOIN (SELECT item_id, COUNT(*) as view_count FROM item_view GROUP BY item_id) iv ON iv.item_id = i.item_id
-                     WHERE i.title ILIKE $1 AND i.account_id = $2
+                     WHERE i.title ILIKE $1 AND i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2)
                      ORDER BY CASE WHEN LOWER(i.title) = LOWER($3) THEN 0 ELSE 1 END ASC,
                               COALESCE(iv.view_count, 0) DESC, i.item_id DESC LIMIT $4 OFFSET $5",
                 )
@@ -213,7 +213,7 @@ impl ItemRepo for ItemPostgresRepo {
                 tokio::runtime::Handle::current().block_on(async move {
                     let rows = sqlx::query_as::<_, ItemRow>(
                         "SELECT item_id, title, content, extract(epoch from created_at)::bigint AS created_at, extract(epoch from updated_at)::bigint AS updated_at FROM item
-                         WHERE account_id = $1
+                         WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1)
                          ORDER BY item_id DESC LIMIT $2 OFFSET $3",
                     )
                     .bind(account_id_val)
@@ -233,7 +233,7 @@ impl ItemRepo for ItemPostgresRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 let rows = sqlx::query_as::<_, ItemRow>(
                     "SELECT item_id, title, content, extract(epoch from created_at)::bigint AS created_at, extract(epoch from updated_at)::bigint AS updated_at FROM item
-                     WHERE content ILIKE $1 AND account_id = $2
+                     WHERE content ILIKE $1 AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2)
                      ORDER BY item_id DESC LIMIT $3 OFFSET $4",
                 )
                 .bind(&pattern)
@@ -264,7 +264,7 @@ impl ItemRepo for ItemPostgresRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 #[derive(sqlx::FromRow)]
                 struct ItemWithHeadingRow {
-                    item_id: i32,
+                    item_id: i64,
                     title: String,
                     content: String,
                     created_at: i64,
@@ -276,7 +276,7 @@ impl ItemRepo for ItemPostgresRepo {
                     "SELECT i.item_id, i.title, i.content, extract(epoch from i.created_at)::bigint AS created_at, extract(epoch from i.updated_at)::bigint AS updated_at, h.text AS heading_text
                      FROM item i
                      JOIN item_heading h ON h.item_id = i.item_id
-                     WHERE i.account_id = $1 AND h.text ILIKE $2
+                     WHERE i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1) AND h.text ILIKE $2
                      ORDER BY i.item_id DESC LIMIT $3 OFFSET $4",
                 )
                 .bind(account_id_val)
@@ -316,7 +316,7 @@ impl ItemRepo for ItemPostgresRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 let rows = sqlx::query_as::<_, ItemRow>(
                     "SELECT item_id, title, content, extract(epoch from created_at)::bigint AS created_at, extract(epoch from updated_at)::bigint AS updated_at FROM item
-                     WHERE title ~* $1 AND account_id = $2
+                     WHERE title ~* $1 AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2)
                      ORDER BY item_id DESC LIMIT 20",
                 )
                 .bind(&term)
@@ -343,7 +343,7 @@ impl ItemRepo for ItemPostgresRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 let rows = sqlx::query_as::<_, ItemRow>(
                     "SELECT item_id, title, content, extract(epoch from created_at)::bigint AS created_at, extract(epoch from updated_at)::bigint AS updated_at FROM item
-                     WHERE account_id = $1
+                     WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1)
                      ORDER BY created_at DESC LIMIT $2 OFFSET $3",
                 )
                 .bind(account_id_val)
@@ -371,8 +371,8 @@ impl ItemRepo for ItemPostgresRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 let row = sqlx::query_as::<_, ItemRow>(
-                    "INSERT INTO item (title, content, account_id)
-                     VALUES ($1, $2, $3)
+                    "INSERT INTO item (title, content, account_id, scope_id)
+                     VALUES ($1, $2, $3, (SELECT scope_id FROM scope_member WHERE account_id = $3 AND role = 'owner' ORDER BY scope_id LIMIT 1))
                      RETURNING item_id, title, content, extract(epoch from created_at)::bigint AS created_at, extract(epoch from updated_at)::bigint AS updated_at",
                 )
                 .bind(&title)
@@ -405,7 +405,7 @@ impl ItemRepo for ItemPostgresRepo {
                        title = COALESCE($1, title),
                        content = COALESCE($2, content),
                        updated_at = now()
-                     WHERE item_id = $3 AND account_id = $4",
+                     WHERE item_id = $3 AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $4)",
                 )
                 .bind(title)
                 .bind(content)
@@ -417,7 +417,7 @@ impl ItemRepo for ItemPostgresRepo {
 
                 let row = sqlx::query_as::<_, ItemRow>(
                     "SELECT item_id, title, content, extract(epoch from created_at)::bigint AS created_at, extract(epoch from updated_at)::bigint AS updated_at FROM item
-                     WHERE item_id = $1 AND account_id = $2",
+                     WHERE item_id = $1 AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2)",
                 )
                 .bind(item_id_val)
                 .bind(account_id_val)
@@ -454,7 +454,7 @@ impl ItemRepo for ItemPostgresRepo {
                        title = COALESCE($1, title),
                        content = $2,
                        updated_at = now()
-                     WHERE item_id = $3 AND account_id = $4 AND content = $5",
+                     WHERE item_id = $3 AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $4) AND content = $5",
                 )
                 .bind(title)
                 .bind(content)
@@ -476,7 +476,7 @@ impl ItemRepo for ItemPostgresRepo {
 
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
-                sqlx::query("DELETE FROM item WHERE item_id = $1 AND account_id = $2")
+                sqlx::query("DELETE FROM item WHERE item_id = $1 AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2)")
                     .bind(item_id_val)
                     .bind(account_id_val)
                     .execute(&pool)
@@ -499,7 +499,7 @@ impl ItemRepo for ItemPostgresRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 let rows = sqlx::query_as::<_, ItemRow>(
                     "SELECT item_id, title, content, extract(epoch from created_at)::bigint AS created_at, extract(epoch from updated_at)::bigint AS updated_at FROM item
-                     WHERE account_id = $1::int8 AND item_id > $2::int8 ORDER BY item_id LIMIT $3",
+                     WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1::int8) AND item_id > $2::int8 ORDER BY item_id LIMIT $3",
                 )
                 .bind(account_id_val)
                 .bind(after_id)
@@ -517,7 +517,7 @@ impl ItemRepo for ItemPostgresRepo {
         let pool = self.pool.clone();
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
-                sqlx::query_scalar::<_, i32>("SELECT item_id FROM item WHERE account_id = $1")
+                sqlx::query_scalar::<_, i64>("SELECT item_id FROM item WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1)")
                     .bind(account_id_val)
                     .fetch_all(&pool)
                     .await

@@ -18,7 +18,7 @@ impl CommentPostgresRepo {
 #[derive(sqlx::FromRow)]
 struct CommentRow {
     comment_id: i64,
-    item_id: i32,
+    item_id: i64,
     time: DateTime<Utc>,
     content: String,
 }
@@ -66,7 +66,7 @@ impl CommentRepo for CommentPostgresRepo {
                     "SELECT c.comment_id, c.item_id, c.time, c.content
                      FROM comment c
                      JOIN item i ON i.item_id = c.item_id
-                     WHERE i.account_id = $1
+                     WHERE i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1)
                        AND c.time >= $2 AND c.time < $3
                      ORDER BY c.time ASC",
                 )
@@ -93,7 +93,7 @@ impl CommentRepo for CommentPostgresRepo {
                     "SELECT c.comment_id, c.item_id, c.time, c.content
                      FROM comment c
                      JOIN item i ON i.item_id = c.item_id
-                     WHERE c.item_id = $1 AND i.account_id = $2
+                     WHERE c.item_id = $1 AND i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2)
                      ORDER BY c.time ASC",
                 )
                 .bind(item_id_val)
@@ -120,8 +120,8 @@ impl CommentRepo for CommentPostgresRepo {
 
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
-                let exists: Option<i32> = sqlx::query_scalar(
-                    "SELECT item_id FROM item WHERE item_id = $1 AND account_id = $2",
+                let exists: Option<i64> = sqlx::query_scalar(
+                    "SELECT item_id FROM item WHERE item_id = $1 AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2)",
                 )
                 .bind(item_id_val)
                 .bind(account_id_val)
@@ -169,7 +169,7 @@ impl CommentRepo for CommentPostgresRepo {
                          content = COALESCE($2, content),
                          last_updated = now()
                      WHERE comment_id = $3
-                       AND item_id IN (SELECT item_id FROM item WHERE account_id = $4)",
+                       AND item_id IN (SELECT item_id FROM item WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $4))",
                 )
                 .bind(new_timestamp)
                 .bind(new_content)
@@ -183,7 +183,7 @@ impl CommentRepo for CommentPostgresRepo {
                     "SELECT c.comment_id, c.item_id, c.time, c.content
                      FROM comment c
                      JOIN item i ON i.item_id = c.item_id
-                     WHERE c.comment_id = $1 AND i.account_id = $2",
+                     WHERE c.comment_id = $1 AND i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2)",
                 )
                 .bind(comment_id_val)
                 .bind(account_id_val)
@@ -206,7 +206,7 @@ impl CommentRepo for CommentPostgresRepo {
                 sqlx::query(
                     "DELETE FROM comment
                      WHERE comment_id = $1
-                       AND item_id IN (SELECT item_id FROM item WHERE account_id = $2)",
+                       AND item_id IN (SELECT item_id FROM item WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2))",
                 )
                 .bind(comment_id_val)
                 .bind(account_id_val)

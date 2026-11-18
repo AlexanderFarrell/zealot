@@ -291,7 +291,7 @@ impl AttributeRepo for AttributeSqliteRepo {
                 sqlx::query_as::<_, AttributeKindRow>(
                     "SELECT kind_id, account_id, key, description, base_type, config, is_system
                      FROM attribute_kind
-                     WHERE key = ? AND (account_id = ? OR is_system = 1)",
+                     WHERE key = ? AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) OR is_system = 1)",
                 )
                 .bind(&key)
                 .bind(account_id_val)
@@ -316,7 +316,7 @@ impl AttributeRepo for AttributeSqliteRepo {
                 sqlx::query_as::<_, AttributeKindRow>(
                     "SELECT kind_id, account_id, key, description, base_type, config, is_system
                      FROM attribute_kind
-                     WHERE kind_id = ? AND (account_id = ? OR is_system = 1)",
+                     WHERE kind_id = ? AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) OR is_system = 1)",
                 )
                 .bind(id_val)
                 .bind(account_id_val)
@@ -339,7 +339,7 @@ impl AttributeRepo for AttributeSqliteRepo {
                 let rows = sqlx::query_as::<_, AttributeKindRow>(
                     "SELECT kind_id, account_id, key, description, base_type, config, is_system
                      FROM attribute_kind
-                     WHERE account_id = ? OR is_system = 1",
+                     WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) OR is_system = 1",
                 )
                 .bind(account_id_val)
                 .fetch_all(&self.pool)
@@ -387,8 +387,8 @@ impl AttributeRepo for AttributeSqliteRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
                 sqlx::query_as::<_, AttributeKindRow>(
-                    "INSERT INTO attribute_kind (account_id, key, description, base_type, config, is_system)
-                     VALUES (?, ?, ?, ?, ?, 0)
+                    "INSERT INTO attribute_kind (account_id, key, description, base_type, config, is_system, scope_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 0, (SELECT scope_id FROM scope_member WHERE account_id = ?1 AND role = 'owner' ORDER BY scope_id LIMIT 1))
                      RETURNING kind_id, account_id, key, description, base_type, config, is_system",
                 )
                 .bind(account_id_val)
@@ -424,7 +424,7 @@ impl AttributeRepo for AttributeSqliteRepo {
                          description = COALESCE(?, description),
                          base_type = COALESCE(?, base_type),
                          config = COALESCE(?, config)
-                     WHERE kind_id = ? AND account_id = ?
+                     WHERE kind_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)
                      RETURNING kind_id, account_id, key, description, base_type, config, is_system",
                 )
                 .bind(key)
@@ -452,7 +452,7 @@ impl AttributeRepo for AttributeSqliteRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
                 sqlx::query_scalar::<_, i64>(
-                    "SELECT COUNT(*) FROM item WHERE account_id = ? AND item_id IN (SELECT item_id FROM attribute WHERE key = ? UNION SELECT item_id FROM attribute_list_value WHERE key = ?)",
+                    "SELECT COUNT(*) FROM item WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND item_id IN (SELECT item_id FROM attribute WHERE key = ? UNION SELECT item_id FROM attribute_list_value WHERE key = ?)",
                 )
                 .bind(account_id_val)
                 .bind(&key)
@@ -477,7 +477,7 @@ impl AttributeRepo for AttributeSqliteRepo {
                 let mut tx = self.pool.begin().await.map_err(RepoError::from)?;
                 for table in ["attribute", "attribute_list_value"] {
                     sqlx::query(&format!(
-                        "DELETE FROM {table} WHERE key = ? AND item_id IN (SELECT item_id FROM item WHERE account_id = ?)"
+                        "DELETE FROM {table} WHERE key = ? AND item_id IN (SELECT item_id FROM item WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?))"
                     ))
                     .bind(&key)
                     .bind(account_id_val)
@@ -495,7 +495,7 @@ impl AttributeRepo for AttributeSqliteRepo {
         let key = key.to_string();
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
-                sqlx::query("DELETE FROM attribute_kind WHERE key = ? AND account_id = ?")
+                sqlx::query("DELETE FROM attribute_kind WHERE key = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)")
                     .bind(&key)
                     .bind(account_id_val)
                     .execute(&self.pool)

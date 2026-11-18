@@ -8,7 +8,7 @@ use zealot_domain::{
 
 #[derive(sqlx::FromRow)]
 struct AccountRow {
-    account_id: i32,
+    account_id: i64,
     username: String,
     email: String,
     given_name: String,

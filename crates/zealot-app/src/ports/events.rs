@@ -162,6 +162,8 @@ mod tests {
             attributes: HashMap::new(),
             types: vec![],
             links: vec![],
+            created_at: 0,
+            updated_at: 0,
         }
     }
 

@@ -154,12 +154,25 @@ impl AccountRepo for AccountSqliteRepo {
         let id_val = i64::from(*account_id);
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
+                let mut tx = self.pool.begin().await.map_err(RepoError::from)?;
+                // Scopes this account owns alone go with it; a shared scope stays.
+                sqlx::query(
+                    "DELETE FROM scope WHERE scope_id IN (
+                         SELECT m.scope_id FROM scope_member m
+                         WHERE m.account_id = ? AND m.role = 'owner'
+                           AND NOT EXISTS (SELECT 1 FROM scope_member o
+                                           WHERE o.scope_id = m.scope_id AND o.account_id <> m.account_id))",
+                )
+                .bind(id_val)
+                .execute(&mut *tx)
+                .await
+                .map_err(RepoError::from)?;
                 sqlx::query("DELETE FROM account WHERE account_id = ?")
                     .bind(id_val)
-                    .execute(&self.pool)
+                    .execute(&mut *tx)
                     .await
-                    .map(|_| ())
-                    .map_err(RepoError::from)
+                    .map_err(RepoError::from)?;
+                tx.commit().await.map_err(RepoError::from)
             })
         })
     }

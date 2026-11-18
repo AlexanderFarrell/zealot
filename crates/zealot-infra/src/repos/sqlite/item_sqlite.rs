@@ -53,7 +53,7 @@ async fn fetch_items_by_ids(
     let placeholders = item_ids.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
     let sql = format!(
         "SELECT item_id, title, content, created_at, updated_at FROM item
-         WHERE account_id = ? AND item_id IN ({})",
+         WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND item_id IN ({})",
         placeholders
     );
 
@@ -88,7 +88,7 @@ impl ItemRepo for ItemSqliteRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 let row = sqlx::query_as::<_, ItemRow>(
                     "SELECT item_id, title, content, created_at, updated_at FROM item
-                     WHERE item_id = ? AND account_id = ?",
+                     WHERE item_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)",
                 )
                 .bind(item_id_val)
                 .bind(account_id_val)
@@ -136,7 +136,7 @@ impl ItemRepo for ItemSqliteRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 let rows = sqlx::query_as::<_, ItemRow>(
                     "SELECT item_id, title, content, created_at, updated_at FROM item
-                     WHERE title = ? AND account_id = ?",
+                     WHERE title = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)",
                 )
                 .bind(&title)
                 .bind(account_id_val)
@@ -166,7 +166,7 @@ impl ItemRepo for ItemSqliteRepo {
                     let rows = sqlx::query_as::<_, ItemRow>(
                         "SELECT i.item_id, i.title, i.content, i.created_at, i.updated_at FROM item i
                          LEFT JOIN (SELECT item_id, COUNT(*) as view_count FROM item_view GROUP BY item_id) iv ON iv.item_id = i.item_id
-                         WHERE i.title LIKE '%' AND i.account_id = ?
+                         WHERE i.title LIKE '%' AND i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)
                          ORDER BY COALESCE(iv.view_count, 0) DESC, i.item_id DESC LIMIT ? OFFSET ?",
                     )
                     .bind(account_id_val)
@@ -189,7 +189,7 @@ impl ItemRepo for ItemSqliteRepo {
                 let rows = sqlx::query_as::<_, ItemRow>(
                     "SELECT i.item_id, i.title, i.content, i.created_at, i.updated_at FROM item i
                      LEFT JOIN (SELECT item_id, COUNT(*) as view_count FROM item_view GROUP BY item_id) iv ON iv.item_id = i.item_id
-                     WHERE i.title LIKE ? AND i.account_id = ?
+                     WHERE i.title LIKE ? AND i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)
                      ORDER BY CASE WHEN LOWER(i.title) = LOWER(?) THEN 0 ELSE 1 END ASC,
                               COALESCE(iv.view_count, 0) DESC, i.item_id DESC LIMIT ? OFFSET ?",
                 )
@@ -223,7 +223,7 @@ impl ItemRepo for ItemSqliteRepo {
                 tokio::runtime::Handle::current().block_on(async move {
                     let rows = sqlx::query_as::<_, ItemRow>(
                         "SELECT item_id, title, content, created_at, updated_at FROM item
-                         WHERE account_id = ?
+                         WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)
                          ORDER BY item_id DESC LIMIT ? OFFSET ?",
                     )
                     .bind(account_id_val)
@@ -243,7 +243,7 @@ impl ItemRepo for ItemSqliteRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 let rows = sqlx::query_as::<_, ItemRow>(
                     "SELECT item_id, title, content, created_at, updated_at FROM item
-                     WHERE content LIKE ? AND account_id = ?
+                     WHERE content LIKE ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)
                      ORDER BY item_id DESC LIMIT ? OFFSET ?",
                 )
                 .bind(&pattern)
@@ -286,7 +286,7 @@ impl ItemRepo for ItemSqliteRepo {
                     "SELECT i.item_id, i.title, i.content, i.created_at, i.updated_at, h.text AS heading_text
                      FROM item i
                      JOIN item_heading h ON h.item_id = i.item_id
-                     WHERE i.account_id = ? AND h.text LIKE ?
+                     WHERE i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND h.text LIKE ?
                      ORDER BY i.item_id DESC LIMIT ? OFFSET ?",
                 )
                 .bind(account_id_val)
@@ -334,7 +334,7 @@ impl ItemRepo for ItemSqliteRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 let rows = sqlx::query_as::<_, ItemRow>(
                     "SELECT item_id, title, content, created_at, updated_at FROM item
-                     WHERE account_id = ?
+                     WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)
                      ORDER BY created_at DESC LIMIT ? OFFSET ?",
                 )
                 .bind(account_id_val)
@@ -362,8 +362,8 @@ impl ItemRepo for ItemSqliteRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 let row = sqlx::query_as::<_, ItemRow>(
-                    "INSERT INTO item (title, content, account_id)
-                     VALUES (?, ?, ?)
+                    "INSERT INTO item (title, content, account_id, scope_id)
+                     VALUES (?1, ?2, ?3, (SELECT scope_id FROM scope_member WHERE account_id = ?3 AND role = 'owner' ORDER BY scope_id LIMIT 1))
                      RETURNING item_id, title, content, created_at, updated_at",
                 )
                 .bind(&title)
@@ -396,7 +396,7 @@ impl ItemRepo for ItemSqliteRepo {
                        title = COALESCE(?, title),
                        content = COALESCE(?, content),
                        updated_at = strftime('%s', 'now')
-                     WHERE item_id = ? AND account_id = ?",
+                     WHERE item_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)",
                 )
                 .bind(title)
                 .bind(content)
@@ -408,7 +408,7 @@ impl ItemRepo for ItemSqliteRepo {
 
                 let row = sqlx::query_as::<_, ItemRow>(
                     "SELECT item_id, title, content, created_at, updated_at FROM item
-                     WHERE item_id = ? AND account_id = ?",
+                     WHERE item_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)",
                 )
                 .bind(item_id_val)
                 .bind(account_id_val)
@@ -445,7 +445,7 @@ impl ItemRepo for ItemSqliteRepo {
                        title = COALESCE(?, title),
                        content = ?,
                        updated_at = strftime('%s', 'now')
-                     WHERE item_id = ? AND account_id = ? AND content = ?",
+                     WHERE item_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND content = ?",
                 )
                 .bind(title)
                 .bind(content)
@@ -467,7 +467,7 @@ impl ItemRepo for ItemSqliteRepo {
 
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
-                sqlx::query("DELETE FROM item WHERE item_id = ? AND account_id = ?")
+                sqlx::query("DELETE FROM item WHERE item_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)")
                     .bind(item_id_val)
                     .bind(account_id_val)
                     .execute(&pool)
@@ -490,7 +490,7 @@ impl ItemRepo for ItemSqliteRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 let rows = sqlx::query_as::<_, ItemRow>(
                     "SELECT item_id, title, content, created_at, updated_at FROM item
-                     WHERE account_id = ? AND item_id > ? ORDER BY item_id LIMIT ?",
+                     WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND item_id > ? ORDER BY item_id LIMIT ?",
                 )
                 .bind(account_id_val)
                 .bind(after_id)
@@ -508,7 +508,7 @@ impl ItemRepo for ItemSqliteRepo {
         let pool = self.pool.clone();
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
-                sqlx::query_scalar::<_, i64>("SELECT item_id FROM item WHERE account_id = ?")
+                sqlx::query_scalar::<_, i64>("SELECT item_id FROM item WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)")
                     .bind(account_id_val)
                     .fetch_all(&pool)
                     .await

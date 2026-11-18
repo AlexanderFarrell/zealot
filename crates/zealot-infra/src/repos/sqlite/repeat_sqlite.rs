@@ -77,7 +77,7 @@ impl RepeatRepo for RepeatSqliteRepo {
                      JOIN item_type it ON it.type_id = lnk.type_id
                      JOIN attribute sched ON sched.item_id = i.item_id
                          AND sched.key = 'Schedule'
-                     WHERE i.account_id = ?
+                     WHERE i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)
                        AND it.name = 'Repeat'
                        AND SUBSTR(sched.value_text, ?, 1) = '1'
                        AND NOT EXISTS (
@@ -107,7 +107,7 @@ impl RepeatRepo for RepeatSqliteRepo {
                      FROM repeat_entry re
                      JOIN item i ON i.item_id = re.item_id
                      WHERE re.date = ?
-                       AND i.account_id = ?
+                       AND i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)
                        AND re.item_id IN ({placeholders})"
                 );
 
@@ -184,7 +184,7 @@ impl RepeatRepo for RepeatSqliteRepo {
                          AND sched.key = 'Schedule'
                      LEFT JOIN attribute ed ON ed.item_id = i.item_id
                          AND ed.key = 'End Date'
-                     WHERE i.account_id = ?
+                     WHERE i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)
                        AND it.name = 'Repeat'
                        AND (ed.value_date IS NULL OR ed.value_date >= ?)",
                 )
@@ -216,7 +216,7 @@ impl RepeatRepo for RepeatSqliteRepo {
                      FROM repeat_entry re
                      JOIN item i ON i.item_id = re.item_id
                      WHERE re.date >= ? AND re.date <= ?
-                       AND i.account_id = ?
+                       AND i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)
                        AND re.item_id IN ({placeholders})"
                 );
                 let mut entry_query = sqlx::query_as::<_, RepeatEntryWithDateRow>(&entry_sql)
@@ -304,7 +304,7 @@ impl RepeatRepo for RepeatSqliteRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 // Verify item belongs to this account before modifying.
                 let exists: Option<i64> = sqlx::query_scalar(
-                    "SELECT item_id FROM item WHERE item_id = ? AND account_id = ?",
+                    "SELECT item_id FROM item WHERE item_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)",
                 )
                 .bind(item_id_val)
                 .bind(account_id_val)

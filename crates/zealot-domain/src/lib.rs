@@ -10,6 +10,7 @@ pub mod query_tokens;
 pub mod media;
 pub mod repeat;
 pub mod saved_view;
+pub mod scope;
 pub mod rule;
 pub mod statistic;
 pub mod time_block;

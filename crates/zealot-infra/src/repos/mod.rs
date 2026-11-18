@@ -43,6 +43,8 @@ mod unknown_required_attribute_tests;
 #[cfg(test)]
 mod scale_tests;
 #[cfg(test)]
+mod scope_tests;
+#[cfg(test)]
 mod type_count_tests;
 #[cfg(test)]
 mod view_query_tests;
