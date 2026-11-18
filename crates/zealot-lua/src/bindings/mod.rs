@@ -30,7 +30,13 @@ pub fn setup_zealot_globals(
     time_blocks::register(&zealot, lua, services.clone(), account_id)?;
     types::register(&zealot, lua, services.clone(), account_id)?;
     utils::register(&zealot, lua, context, account_id, output_buf)?;
-    clock::register(&zealot, lua, tz)?;
+    let now = match context {
+        RuleContext::Event(event) => {
+            chrono::DateTime::from_timestamp_millis(event.edited_at()).unwrap_or_else(chrono::Utc::now)
+        }
+        _ => chrono::Utc::now(),
+    };
+    clock::register(&zealot, lua, tz, now)?;
 
     lua.globals().set("zealot", zealot)?;
     Ok(())

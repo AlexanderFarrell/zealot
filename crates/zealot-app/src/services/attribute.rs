@@ -5,11 +5,15 @@ use zealot_domain::{
     common::id::Id,
 };
 
-use crate::repos::{attribute::AttributeRepo, common::RepoError};
+use crate::{
+    change_set::ChangeSets,
+    repos::{attribute::AttributeRepo, common::RepoError, revision::SyncTable},
+};
 
 #[derive(Debug)]
 pub struct AttributeService {
     repo: Arc<dyn AttributeRepo>,
+    change_sets: Arc<ChangeSets>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -30,7 +34,16 @@ pub enum AttributeServiceError {
 
 impl AttributeService {
     pub fn new(repo: &Arc<dyn AttributeRepo>) -> Self {
-        Self { repo: repo.clone() }
+        Self {
+            repo: repo.clone(),
+            change_sets: Arc::new(ChangeSets::disabled()),
+        }
+    }
+
+    /// Record every write as a change set with revisions.
+    pub fn with_change_sets(mut self, change_sets: &Arc<ChangeSets>) -> Self {
+        self.change_sets = Arc::clone(change_sets);
+        self
     }
 
     pub fn get_kind_by_key(
@@ -69,10 +82,21 @@ impl AttributeService {
         account_id: &Id,
     ) -> Result<Option<AttributeKind>, AttributeServiceError> {
         self.check_default(&dto.key, &dto.base_type, &dto.config)?;
-        let kind = self
-            .repo
-            .add_attribute_kind(dto, account_id)
-            .map_err(|e| duplicate_or_repo(e, &dto.key))?;
+        // A deleted kind with the same key comes back as this one.
+        let kind = self.change_sets.run_as(*account_id, None, || {
+            let revived = self.repo.find_deleted_attribute_kind(&dto.key, account_id)?;
+            if let Some(kind_id) = revived {
+                self.change_sets.touch(SyncTable::AttributeKind, &[kind_id])?;
+            }
+            let kind = self
+                .repo
+                .add_attribute_kind(dto, account_id)
+                .map_err(|e| duplicate_or_repo(e, &dto.key))?;
+            if let Some(ref k) = kind {
+                self.change_sets.created(SyncTable::AttributeKind, k.kind_id)?;
+            }
+            Ok::<_, AttributeServiceError>(kind)
+        })?;
         if let Some(ref k) = kind {
             tracing::info!(account_id = ?account_id, key = %k.key, "attribute kind created");
         }
@@ -96,16 +120,18 @@ impl AttributeService {
                 .unwrap_or_else(|| current.base_type.as_db_str());
             self.check_default(key, base_type, config)?;
         }
-        let kind = self
-            .repo
-            .update_attribute_kind(dto, account_id)
-            .map_err(|e| {
-                let key = dto
-                    .key
-                    .as_deref()
-                    .or(current.as_ref().map(|c| c.key.as_str()));
-                duplicate_or_repo(e, key.unwrap_or_default())
-            })?;
+        let kind = self.change_sets.run_as(*account_id, None, || {
+            self.change_sets.touch(SyncTable::AttributeKind, &[kind_id])?;
+            self.repo
+                .update_attribute_kind(dto, account_id)
+                .map_err(|e| {
+                    let key = dto
+                        .key
+                        .as_deref()
+                        .or(current.as_ref().map(|c| c.key.as_str()));
+                    duplicate_or_repo(e, key.unwrap_or_default())
+                })
+        })?;
         if let Some(ref k) = kind {
             tracing::info!(account_id = ?account_id, key = %k.key, "attribute kind updated");
         }
@@ -142,13 +168,20 @@ impl AttributeService {
                     key, count
                 )));
             }
-        } else {
-            self.repo
-                .delete_attribute_values_for_kind(key, account_id)?;
         }
-        self.repo
-            .delete_attribute_kind(key, account_id)
-            .map_err(AttributeServiceError::Repo)?;
+        self.change_sets.run_as(*account_id, None, || {
+            if let Some(kind) = &current {
+                self.change_sets.touch(SyncTable::AttributeKind, &[kind.kind_id])?;
+            }
+            if force {
+                let items = self.repo.item_ids_with_values_for_kind(key, account_id)?;
+                self.change_sets.touch(SyncTable::Item, &items)?;
+                self.repo.delete_attribute_values_for_kind(key, account_id)?;
+            }
+            self.repo
+                .delete_attribute_kind(key, account_id)
+                .map_err(AttributeServiceError::Repo)
+        })?;
         tracing::info!(account_id = ?account_id, %key, force, "attribute kind deleted");
         Ok(())
     }
@@ -278,6 +311,12 @@ mod tests {
         fn delete_attribute_kind(&self, _key: &str, _account_id: &Id) -> Result<(), RepoError> {
             self.kind_deleted.store(true, Ordering::Relaxed);
             Ok(())
+        }
+        fn find_deleted_attribute_kind(&self, _: &str, _: &Id) -> Result<Option<Id>, RepoError> {
+            Ok(None)
+        }
+        fn item_ids_with_values_for_kind(&self, _: &str, _: &Id) -> Result<Vec<Id>, RepoError> {
+            Ok(vec![])
         }
     }
 

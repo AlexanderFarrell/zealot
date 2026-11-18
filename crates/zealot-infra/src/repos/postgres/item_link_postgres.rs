@@ -1,17 +1,17 @@
 use std::collections::{HashMap, HashSet};
 
-use sqlx::PgPool;
+use crate::db::PgDb;
 use zealot_app::repos::{common::RepoError, item_link::ItemLinkRepo};
 use zealot_domain::{account::Account, common::id::Id, item::ItemLink};
 
 #[derive(Debug)]
 pub struct ItemLinkPostgresRepo {
-    pool: PgPool,
+    pool: PgDb,
 }
 
 impl ItemLinkPostgresRepo {
-    pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<PgDb>) -> Self {
+        Self { pool: pool.into() }
     }
 }
 
@@ -44,7 +44,7 @@ impl ItemLinkRepo for ItemLinkPostgresRepo {
                      FROM item_item_link l
                      JOIN item src ON src.item_id = l.first_item_id
                      JOIN item target ON target.item_id = l.second_item_id
-                     WHERE src.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1) AND target.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1)
+                     WHERE (src.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1) AND src.deleted IS NULL) AND (target.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1) AND target.deleted IS NULL)
                        AND l.first_item_id = ANY($2)
                      ORDER BY l.first_item_id, l.second_item_id",
                 )
@@ -99,8 +99,8 @@ impl ItemLinkRepo for ItemLinkPostgresRepo {
                      FROM item_item_link l
                      JOIN item src ON src.item_id = l.first_item_id
                      JOIN item target ON target.item_id = l.second_item_id
-                     WHERE target.item_id = $1 AND target.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2)
-                       AND src.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2)
+                     WHERE target.item_id = $1 AND (target.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2) AND target.deleted IS NULL)
+                       AND (src.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2) AND src.deleted IS NULL)
                        AND l.relationship = $3
                      ORDER BY l.first_item_id",
                 )
@@ -135,7 +135,7 @@ impl ItemLinkRepo for ItemLinkPostgresRepo {
                      FROM item_item_link l
                      JOIN item src ON src.item_id = l.first_item_id
                      JOIN item target ON target.item_id = l.second_item_id
-                     WHERE l.first_item_id = $1 AND src.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2) AND target.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2)
+                     WHERE l.first_item_id = $1 AND (src.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2) AND src.deleted IS NULL) AND (target.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2) AND target.deleted IS NULL)
                        AND l.relationship != 'parent'
                      ORDER BY l.second_item_id",
                 )
@@ -150,7 +150,7 @@ impl ItemLinkRepo for ItemLinkPostgresRepo {
                      FROM item_item_link l
                      JOIN item src ON src.item_id = l.first_item_id
                      JOIN item target ON target.item_id = l.second_item_id
-                     WHERE l.second_item_id = $1 AND src.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2) AND target.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2)
+                     WHERE l.second_item_id = $1 AND (src.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2) AND src.deleted IS NULL) AND (target.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2) AND target.deleted IS NULL)
                        AND l.relationship != 'parent'
                      ORDER BY l.first_item_id",
                 )
@@ -202,7 +202,7 @@ impl ItemLinkRepo for ItemLinkPostgresRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 let exists: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM item WHERE item_id = $1 AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2))",
+                    "SELECT EXISTS(SELECT 1 FROM item WHERE item_id = $1 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2) AND deleted IS NULL))",
                 )
                 .bind(item_id_val)
                 .bind(account_id_val)
@@ -218,7 +218,7 @@ impl ItemLinkRepo for ItemLinkPostgresRepo {
                     let target_ids: Vec<i64> =
                         links.iter().map(|link| i64::from(link.other_item_id)).collect();
                     let count: i64 = sqlx::query_scalar(
-                        "SELECT COUNT(DISTINCT item_id) FROM item WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1) AND item_id = ANY($2)",
+                        "SELECT COUNT(DISTINCT item_id) FROM item WHERE (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1) AND deleted IS NULL) AND item_id = ANY($2)",
                     )
                     .bind(account_id_val)
                     .bind(&target_ids)
@@ -384,7 +384,7 @@ impl ItemLinkRepo for ItemLinkPostgresRepo {
                     let rows = sqlx::query_scalar::<_, i64>(
                         "SELECT r.item_id FROM item_wikilink_ref r
                          JOIN item i ON i.item_id = r.item_id
-                         WHERE r.target_title = $1 AND i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2::int8)",
+                         WHERE r.target_title = $1 AND (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2::int8) AND i.deleted IS NULL)",
                     )
                     .bind(title)
                     .bind(account_id_val)

@@ -1,5 +1,5 @@
 use chrono::NaiveDateTime;
-use sqlx::SqlitePool;
+use crate::db::SqliteDb;
 use zealot_app::repos::{common::RepoError, rule::RuleRepo};
 use zealot_domain::{
     common::id::Id,
@@ -8,12 +8,12 @@ use zealot_domain::{
 
 #[derive(Debug)]
 pub struct RuleSqliteRepo {
-    pool: SqlitePool,
+    pool: SqliteDb,
 }
 
 impl RuleSqliteRepo {
-    pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<SqliteDb>) -> Self {
+        Self { pool: pool.into() }
     }
 }
 
@@ -79,7 +79,7 @@ impl RuleRepo for RuleSqliteRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 let rows = sqlx::query_as::<_, RuleRow>(&format!(
-                    "SELECT {SELECT_COLS} FROM rule WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) ORDER BY rule_id ASC"
+                    "SELECT {SELECT_COLS} FROM rule WHERE (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL) ORDER BY rule_id ASC"
                 ))
                 .bind(account_id_val)
                 .fetch_all(&pool)
@@ -97,7 +97,7 @@ impl RuleRepo for RuleSqliteRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 let row = sqlx::query_as::<_, RuleRow>(&format!(
-                    "SELECT {SELECT_COLS} FROM rule WHERE rule_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)"
+                    "SELECT {SELECT_COLS} FROM rule WHERE rule_id = ? AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL)"
                 ))
                 .bind(rule_id_val)
                 .bind(account_id_val)
@@ -115,7 +115,7 @@ impl RuleRepo for RuleSqliteRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 let rows = sqlx::query_as::<_, RuleRow>(&format!(
                     "SELECT {SELECT_COLS} FROM rule
-                     WHERE enabled = 1
+                     WHERE enabled = 1 AND deleted IS NULL
                        AND trigger_kind IN ('cron', 'interval')
                      ORDER BY rule_id ASC"
                 ))
@@ -146,7 +146,7 @@ impl RuleRepo for RuleSqliteRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 let rows = sqlx::query_as::<_, RuleRow>(&format!(
                     "SELECT {SELECT_COLS} FROM rule
-                     WHERE enabled = 1 AND trigger_kind = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)
+                     WHERE enabled = 1 AND trigger_kind = ? AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL)
                      ORDER BY rule_id ASC"
                 ))
                 .bind(&trigger_kind)
@@ -223,7 +223,7 @@ impl RuleRepo for RuleSqliteRepo {
                          trigger_config = COALESCE(?, trigger_config),
                          script         = COALESCE(?, script),
                          enabled        = COALESCE(?, enabled)
-                     WHERE rule_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)",
+                     WHERE rule_id = ? AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL)",
                 )
                 .bind(new_name)
                 .bind(new_description)
@@ -238,7 +238,7 @@ impl RuleRepo for RuleSqliteRepo {
                 .map_err(RepoError::from)?;
 
                 let row = sqlx::query_as::<_, RuleRow>(&format!(
-                    "SELECT {SELECT_COLS} FROM rule WHERE rule_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)"
+                    "SELECT {SELECT_COLS} FROM rule WHERE rule_id = ? AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL)"
                 ))
                 .bind(rule_id_val)
                 .bind(account_id_val)
@@ -256,7 +256,7 @@ impl RuleRepo for RuleSqliteRepo {
         let pool = self.pool.clone();
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
-                sqlx::query("DELETE FROM rule WHERE rule_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)")
+                sqlx::query("UPDATE rule SET deleted = strftime('%s', 'now') WHERE rule_id = ? AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL)")
                     .bind(rule_id_val)
                     .bind(account_id_val)
                     .execute(&pool)

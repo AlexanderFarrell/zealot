@@ -1,15 +1,15 @@
-use sqlx::PgPool;
+use crate::db::PgDb;
 use zealot_app::repos::{common::RepoError, item_heading::ItemHeadingRepo};
 use zealot_domain::{common::id::Id, item::ItemHeading};
 
 #[derive(Debug)]
 pub struct ItemHeadingPostgresRepo {
-    pool: PgPool,
+    pool: PgDb,
 }
 
 impl ItemHeadingPostgresRepo {
-    pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<PgDb>) -> Self {
+        Self { pool: pool.into() }
     }
 }
 

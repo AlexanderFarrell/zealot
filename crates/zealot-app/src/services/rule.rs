@@ -7,14 +7,16 @@ use zealot_domain::{
 };
 
 use crate::{
+    change_set::ChangeSets,
     ports::rule_runner::{RuleContext, RuleRunResult, RuleRunnerPort},
-    repos::{common::RepoError, rule::RuleRepo},
+    repos::{common::RepoError, revision::SyncTable, rule::RuleRepo},
 };
 
 #[derive(Debug, Clone)]
 pub struct RuleService {
     rule_repo: Arc<dyn RuleRepo>,
     rule_runner: Arc<dyn RuleRunnerPort>,
+    change_sets: Arc<ChangeSets>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -32,7 +34,14 @@ impl RuleService {
         Self {
             rule_repo: rule_repo.clone(),
             rule_runner: rule_runner.clone(),
+            change_sets: Arc::new(ChangeSets::disabled()),
         }
+    }
+
+    /// Record every write as a change set with revisions.
+    pub fn with_change_sets(mut self, change_sets: &Arc<ChangeSets>) -> Self {
+        self.change_sets = Arc::clone(change_sets);
+        self
     }
 
     pub fn get_rules(&self, account: &Account) -> Result<Vec<Rule>, RuleServiceError> {
@@ -46,7 +55,11 @@ impl RuleService {
     }
 
     pub fn add_rule(&self, dto: AddRuleDto, account: &Account) -> Result<Rule, RuleServiceError> {
-        let rule = self.rule_repo.add_rule(&dto, &account.account_id)?;
+        let rule = self.change_sets.run(account, || {
+            let rule = self.rule_repo.add_rule(&dto, &account.account_id)?;
+            self.change_sets.created(SyncTable::Rule, rule.rule_id)?;
+            Ok::<_, RuleServiceError>(rule)
+        })?;
         tracing::info!(account_id = ?account.account_id, rule_id = ?rule.rule_id, rule_name = %rule.name, "rule created");
         Ok(rule)
     }
@@ -57,16 +70,23 @@ impl RuleService {
         dto: UpdateRuleDto,
         account: &Account,
     ) -> Result<Rule, RuleServiceError> {
-        let rule = self
-            .rule_repo
-            .update_rule(rule_id, &dto, &account.account_id)?
-            .ok_or(RuleServiceError::NotFound)?;
+        let rule = self.change_sets.run(account, || {
+            self.change_sets.touch(SyncTable::Rule, &[*rule_id])?;
+            self.rule_repo
+                .update_rule(rule_id, &dto, &account.account_id)?
+                .ok_or(RuleServiceError::NotFound)
+        })?;
         tracing::info!(account_id = ?account.account_id, rule_id = ?rule.rule_id, rule_name = %rule.name, "rule updated");
         Ok(rule)
     }
 
     pub fn delete_rule(&self, rule_id: &Id, account: &Account) -> Result<(), RuleServiceError> {
-        self.rule_repo.delete_rule(rule_id, &account.account_id)?;
+        self.change_sets.run(account, || {
+            self.change_sets.touch(SyncTable::Rule, &[*rule_id])?;
+            self.rule_repo
+                .delete_rule(rule_id, &account.account_id)
+                .map_err(RuleServiceError::from)
+        })?;
         tracing::info!(account_id = ?account.account_id, ?rule_id, "rule deleted");
         Ok(())
     }

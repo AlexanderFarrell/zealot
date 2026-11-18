@@ -1,4 +1,4 @@
-use sqlx::SqlitePool;
+use crate::db::SqliteDb;
 use zealot_app::repos::{account::AccountRepo, common::RepoError};
 use zealot_domain::{
     account::{Account, ApiKeyRecord, CreateAccountDto},
@@ -50,12 +50,12 @@ fn row_to_api_key_record(row: ApiKeyRow) -> Result<ApiKeyRecord, RepoError> {
 
 #[derive(Debug)]
 pub struct AccountSqliteRepo {
-    pool: SqlitePool,
+    pool: SqliteDb,
 }
 
 impl AccountSqliteRepo {
-    pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<SqliteDb>) -> Self {
+        Self { pool: pool.into() }
     }
 }
 

@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
 use zealot_app::{
-    ports::events::{ZealotEvent, with_rule_depth_guard_async},
+    ports::events::{ZealotEvent, with_current_rule, with_rule_depth_guard_async},
     ports::rule_runner::{RuleContext, RuleRunResult, RuleRunnerPort},
     repos::ZealotRepos,
     services::ZealotServices,
@@ -77,7 +77,8 @@ impl LuaRuleRunner {
             rule.account_id,
             output_buf,
         )?;
-        execute_script(lua, rule.script.clone()).await
+        // Writes the script makes are recorded as this rule's.
+        with_current_rule(rule.rule_id, execute_script(lua, rule.script.clone())).await
     }
 
     async fn run_event_rules_inner(&self, event: ZealotEvent) -> Vec<RuleRunResult> {

@@ -1,4 +1,4 @@
-use sqlx::SqlitePool;
+use crate::db::SqliteDb;
 use zealot_app::repos::{common::RepoError, session::SessionRepo};
 use zealot_domain::{
     account::Account,
@@ -34,12 +34,12 @@ fn row_to_account(row: AccountRow) -> Result<Account, RepoError> {
 
 #[derive(Debug)]
 pub struct SessionSqliteRepo {
-    pool: SqlitePool,
+    pool: SqliteDb,
 }
 
 impl SessionSqliteRepo {
-    pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<SqliteDb>) -> Self {
+        Self { pool: pool.into() }
     }
 }
 

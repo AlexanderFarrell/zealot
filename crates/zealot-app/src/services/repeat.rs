@@ -8,7 +8,7 @@ use zealot_domain::{
     repeat::{RepeatEntry, UpdateRepeatEntryDto},
 };
 
-use crate::repos::{common::RepoError, repeat::RepeatRepo};
+use crate::repos::{common::RepoError, repeat::RepeatRepo, revision::SyncTable};
 
 use super::item::ItemService;
 
@@ -119,7 +119,16 @@ impl RepeatService {
         dto: &UpdateRepeatEntryDto,
         account: &Account,
     ) -> Result<(), RepeatServiceError> {
-        self.repo.set_status(dto, account)?;
+        let cs = self.item_service.change_sets();
+        cs.run(account, || {
+            if let Some(existing) = self.repo.find_entry_id(dto.item_id, &dto.date, account)? {
+                cs.touch(SyncTable::RepeatEntry, &[existing])?;
+            }
+            if let Some(written) = self.repo.set_status(dto, account)? {
+                cs.created(SyncTable::RepeatEntry, written)?;
+            }
+            Ok::<_, RepeatServiceError>(())
+        })?;
         tracing::info!(account_id = ?account.account_id, item_id = ?dto.item_id, date = %dto.date, status = ?dto.status, "repeat status set");
         Ok(())
     }

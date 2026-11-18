@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use chrono::{Datelike, Duration, NaiveDate};
-use sqlx::SqlitePool;
+use crate::db::SqliteDb;
 use zealot_app::repos::{common::RepoError, repeat::RepeatRepo};
 use zealot_domain::{
     account::Account,
@@ -11,12 +11,12 @@ use zealot_domain::{
 
 #[derive(Debug)]
 pub struct RepeatSqliteRepo {
-    pool: SqlitePool,
+    pool: SqliteDb,
 }
 
 impl RepeatSqliteRepo {
-    pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<SqliteDb>) -> Self {
+        Self { pool: pool.into() }
     }
 }
 
@@ -77,7 +77,7 @@ impl RepeatRepo for RepeatSqliteRepo {
                      JOIN item_type it ON it.type_id = lnk.type_id
                      JOIN attribute sched ON sched.item_id = i.item_id
                          AND sched.key = 'Schedule'
-                     WHERE i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)
+                     WHERE (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND i.deleted IS NULL)
                        AND it.name = 'Repeat'
                        AND SUBSTR(sched.value_text, ?, 1) = '1'
                        AND NOT EXISTS (
@@ -105,9 +105,9 @@ impl RepeatRepo for RepeatSqliteRepo {
                 let entry_sql = format!(
                     "SELECT re.item_id, re.status, re.comment
                      FROM repeat_entry re
-                     JOIN item i ON i.item_id = re.item_id
+                     JOIN item i ON i.item_id = re.item_id AND re.deleted IS NULL
                      WHERE re.date = ?
-                       AND i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)
+                       AND (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND i.deleted IS NULL)
                        AND re.item_id IN ({placeholders})"
                 );
 
@@ -184,7 +184,7 @@ impl RepeatRepo for RepeatSqliteRepo {
                          AND sched.key = 'Schedule'
                      LEFT JOIN attribute ed ON ed.item_id = i.item_id
                          AND ed.key = 'End Date'
-                     WHERE i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)
+                     WHERE (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND i.deleted IS NULL)
                        AND it.name = 'Repeat'
                        AND (ed.value_date IS NULL OR ed.value_date >= ?)",
                 )
@@ -214,9 +214,9 @@ impl RepeatRepo for RepeatSqliteRepo {
                 let entry_sql = format!(
                     "SELECT re.item_id, re.date, re.status, re.comment
                      FROM repeat_entry re
-                     JOIN item i ON i.item_id = re.item_id
+                     JOIN item i ON i.item_id = re.item_id AND re.deleted IS NULL
                      WHERE re.date >= ? AND re.date <= ?
-                       AND i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)
+                       AND (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND i.deleted IS NULL)
                        AND re.item_id IN ({placeholders})"
                 );
                 let mut entry_query = sqlx::query_as::<_, RepeatEntryWithDateRow>(&entry_sql)
@@ -292,60 +292,126 @@ impl RepeatRepo for RepeatSqliteRepo {
         })
     }
 
-    fn set_status(&self, dto: &UpdateRepeatEntryDto, account: &Account) -> Result<(), RepoError> {
+    fn set_status(
+        &self,
+        dto: &UpdateRepeatEntryDto,
+        account: &Account,
+    ) -> Result<Option<Id>, RepoError> {
         let item_id_val = dto.item_id;
         let date_str = dto.date.clone();
-        let account_id_val = i64::from(account.account_id);
         let status = dto.status.clone();
         let comment = dto.comment.clone();
         let pool = self.pool.clone();
+        // A missing status or "Not Complete" means no live record.
+        let status_str = status.as_deref().unwrap_or("Not Complete");
+        let repeat_status =
+            RepeatStatus::try_from(status_str).map_err(|e| RepoError::DatabaseError { err: e })?;
+        // The day's row is reused, so the entry keeps one ID and one history.
+        let existing = self.find_entry_id(item_id_val, &date_str, account)?;
+        if existing.is_none() && self.find_item(item_id_val, account)?.is_none() {
+            return Err(RepoError::NotFound);
+        }
 
         tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(async move {
-                // Verify item belongs to this account before modifying.
-                let exists: Option<i64> = sqlx::query_scalar(
-                    "SELECT item_id FROM item WHERE item_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)",
+            tokio::runtime::Handle::current().block_on(async {
+                let mut tx = pool.begin().await.map_err(RepoError::from)?;
+                // Older duplicates from before rows were reused are retired.
+                sqlx::query(
+                    "UPDATE repeat_entry SET deleted = strftime('%s', 'now')
+                     WHERE item_id = ? AND date = ? AND deleted IS NULL AND repeat_id IS NOT ?",
                 )
                 .bind(item_id_val)
+                .bind(&date_str)
+                .bind(existing.map(i64::from))
+                .execute(&mut *tx)
+                .await
+                .map_err(RepoError::from)?;
+
+                let written = match (existing, repeat_status == RepeatStatus::NotComplete) {
+                    (Some(id), true) => {
+                        sqlx::query("UPDATE repeat_entry SET deleted = strftime('%s', 'now') WHERE repeat_id = ? AND deleted IS NULL")
+                            .bind(i64::from(id))
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(RepoError::from)?;
+                        Some(i64::from(id))
+                    }
+                    (None, true) => None,
+                    (Some(id), false) => {
+                        sqlx::query(
+                            "UPDATE repeat_entry SET status = ?, comment = ?, deleted = NULL WHERE repeat_id = ?",
+                        )
+                        .bind(repeat_status.to_string())
+                        .bind(comment.clone().unwrap_or_default())
+                        .bind(i64::from(id))
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(RepoError::from)?;
+                        Some(i64::from(id))
+                    }
+                    (None, false) => Some(
+                        sqlx::query_scalar(
+                            "INSERT INTO repeat_entry (item_id, date, status, comment)
+                             VALUES (?, ?, ?, ?) RETURNING repeat_id",
+                        )
+                        .bind(item_id_val)
+                        .bind(&date_str)
+                        .bind(repeat_status.to_string())
+                        .bind(comment.clone().unwrap_or_default())
+                        .fetch_one(&mut *tx)
+                        .await
+                        .map_err(RepoError::from)?,
+                    ),
+                };
+                tx.commit().await.map_err(RepoError::from)?;
+                written
+                    .map(|id: i64| Id::try_from(id).map_err(|e| RepoError::DatabaseError { err: e.to_string() }))
+                    .transpose()
+            })
+        })
+    }
+
+    fn find_entry_id(
+        &self,
+        item_id: i64,
+        date: &str,
+        account: &Account,
+    ) -> Result<Option<Id>, RepoError> {
+        let account_id_val = i64::from(account.account_id);
+        let date_str = date.to_string();
+        let pool = self.pool.clone();
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async {
+                let id: Option<i64> = sqlx::query_scalar(
+                    "SELECT re.repeat_id FROM repeat_entry re JOIN item i ON i.item_id = re.item_id WHERE re.item_id = ? AND re.date = ? AND (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND i.deleted IS NULL) ORDER BY re.deleted IS NULL DESC, re.repeat_id DESC LIMIT 1",
+                )
+                .bind(item_id)
+                .bind(&date_str)
                 .bind(account_id_val)
                 .fetch_optional(&pool)
                 .await
                 .map_err(RepoError::from)?;
+                id.map(|id| Id::try_from(id).map_err(|e| RepoError::DatabaseError { err: e.to_string() }))
+                    .transpose()
+            })
+        })
+    }
+}
 
-                if exists.is_none() {
-                    return Err(RepoError::NotFound);
-                }
-
-                let mut tx = pool.begin().await.map_err(RepoError::from)?;
-
-                // Remove any existing entry for this (item, date).
-                sqlx::query("DELETE FROM repeat_entry WHERE item_id = ? AND date = ?")
-                    .bind(item_id_val)
-                    .bind(&date_str)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(RepoError::from)?;
-
-                // A missing status or "Not Complete" means no record is stored.
-                let status_str = status.as_deref().unwrap_or("Not Complete");
-                let repeat_status = RepeatStatus::try_from(status_str)
-                    .map_err(|e| RepoError::DatabaseError { err: e })?;
-
-                if repeat_status != RepeatStatus::NotComplete {
-                    sqlx::query(
-                        "INSERT INTO repeat_entry (item_id, date, status, comment)
-                         VALUES (?, ?, ?, ?)",
-                    )
-                    .bind(item_id_val)
-                    .bind(&date_str)
-                    .bind(repeat_status.to_string())
-                    .bind(comment.unwrap_or_default())
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(RepoError::from)?;
-                }
-
-                tx.commit().await.map_err(RepoError::from)
+impl RepeatSqliteRepo {
+    fn find_item(&self, item_id: i64, account: &Account) -> Result<Option<i64>, RepoError> {
+        let account_id_val = i64::from(account.account_id);
+        let pool = self.pool.clone();
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async move {
+                sqlx::query_scalar(
+                    "SELECT item_id FROM item WHERE item_id = ? AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL)",
+                )
+                .bind(item_id)
+                .bind(account_id_val)
+                .fetch_optional(&pool)
+                .await
+                .map_err(RepoError::from)
             })
         })
     }

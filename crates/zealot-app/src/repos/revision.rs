@@ -1,0 +1,151 @@
+//! Revisions: one row per field changed by a change set (Design §3).
+
+use std::{collections::BTreeMap, fmt, fmt::Debug};
+
+use serde_json::Value;
+use zealot_domain::common::id::Id;
+
+use crate::repos::common::RepoError;
+
+/// A synced table: its rows have their own ID and travel as rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SyncTable {
+    Item,
+    Comment,
+    TimeBlock,
+    StatisticEntry,
+    RepeatEntry,
+    ItemType,
+    AttributeKind,
+    Rule,
+}
+
+impl SyncTable {
+    pub const ALL: [SyncTable; 8] = [
+        SyncTable::Item,
+        SyncTable::Comment,
+        SyncTable::TimeBlock,
+        SyncTable::StatisticEntry,
+        SyncTable::RepeatEntry,
+        SyncTable::ItemType,
+        SyncTable::AttributeKind,
+        SyncTable::Rule,
+    ];
+
+    /// The SQL table name, also stored in `revision.tbl`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SyncTable::Item => "item",
+            SyncTable::Comment => "comment",
+            SyncTable::TimeBlock => "time_block",
+            SyncTable::StatisticEntry => "statistic_entry",
+            SyncTable::RepeatEntry => "repeat_entry",
+            SyncTable::ItemType => "item_type",
+            SyncTable::AttributeKind => "attribute_kind",
+            SyncTable::Rule => "rule",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        SyncTable::ALL.into_iter().find(|t| t.as_str() == name)
+    }
+}
+
+impl fmt::Display for SyncTable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A row's synced fields, by field name. Empty fields are absent.
+pub type Fields = BTreeMap<String, Value>;
+
+/// One row as the change set sees it: its scope and its fields.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RowSnapshot {
+    pub scope_id: Id,
+    pub fields: Fields,
+}
+
+/// Who made a change set, from where, as which rule, and when.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChangeMeta {
+    pub account_id: Id,
+    pub device: Option<String>,
+    pub rule_id: Option<Id>,
+    /// Milliseconds since the Unix epoch.
+    pub edited_at: i64,
+}
+
+/// A field change waiting to be stored.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RevisionDraft {
+    pub table: SyncTable,
+    pub row_id: Id,
+    pub scope_id: Id,
+    pub field: String,
+    pub before: Option<Value>,
+    pub after: Option<Value>,
+}
+
+/// A stored revision.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Revision {
+    pub revision_id: i64,
+    pub change_set_id: i64,
+    pub scope_id: Id,
+    pub table: String,
+    pub row_id: i64,
+    pub field: String,
+    pub before: Option<Value>,
+    pub after: Option<Value>,
+    pub account_id: Option<Id>,
+    pub device: Option<String>,
+    pub rule_id: Option<i64>,
+    pub edited_at: i64,
+    pub state: String,
+    pub session_open: bool,
+}
+
+/// Fields never folded into an open revision: a create or a delete is its
+/// own step in history.
+pub const LIFECYCLE_FIELDS: [&str; 2] = ["created", "deleted"];
+
+pub trait RevisionRepo: Debug + Send + Sync {
+    /// Open the change set's transaction on this thread, or join the open one.
+    fn begin(&self) -> Result<(), RepoError>;
+    /// Leave the change set; the outermost end commits or rolls back. Returns
+    /// whether it committed.
+    fn end(&self, commit: bool) -> Result<bool, RepoError>;
+
+    /// Current synced fields of these rows, deleted rows included. Rows with
+    /// no scope (system types and kinds) are left out: they don't sync.
+    fn snapshot(
+        &self,
+        table: SyncTable,
+        row_ids: &[Id],
+    ) -> Result<std::collections::HashMap<Id, RowSnapshot>, RepoError>;
+
+    /// Store the drafts as one change set. A draft folds into the field's
+    /// newest revision when that revision is still open, pending, by the same
+    /// user, device and rule, and was saved less than `session_idle_ms` ago.
+    /// Then the user's other open revisions close: those on rows this change
+    /// set didn't touch, and those idle for `session_idle_ms` or more.
+    fn record(
+        &self,
+        meta: &ChangeMeta,
+        drafts: &[RevisionDraft],
+        session_idle_ms: i64,
+    ) -> Result<(), RepoError>;
+
+    /// Close the user's open revisions, all of them or one row's. Returns how
+    /// many closed.
+    fn close_sessions(
+        &self,
+        account_id: &Id,
+        row: Option<(SyncTable, Id)>,
+    ) -> Result<u64, RepoError>;
+
+    /// A row's revisions, oldest first.
+    fn list_for_row(&self, table: SyncTable, row_id: &Id) -> Result<Vec<Revision>, RepoError>;
+}

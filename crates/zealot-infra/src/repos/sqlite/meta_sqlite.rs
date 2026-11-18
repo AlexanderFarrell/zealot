@@ -1,14 +1,14 @@
-use sqlx::SqlitePool;
+use crate::db::SqliteDb;
 use zealot_app::repos::meta::MetaRepo;
 
 #[derive(Debug)]
 pub struct MetaSqliteRepo {
-    pool: SqlitePool,
+    pool: SqliteDb,
 }
 
 impl MetaSqliteRepo {
-    pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<SqliteDb>) -> Self {
+        Self { pool: pool.into() }
     }
 }
 

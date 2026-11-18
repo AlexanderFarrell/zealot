@@ -94,6 +94,10 @@ export class ItemScreen extends BaseElementEmpty {
     private _contentEditor: ZealotScriptEditor | null = null;
     private _titleEditor: HTMLElement | null = null;
     private _saveStatus: HTMLElement | null = null;
+    private readonly _onPageHide = (): void => this.closeEditingSession();
+    private readonly _onVisibility = (): void => {
+        if (document.visibilityState === 'hidden') this.closeEditingSession();
+    };
 
     setTitleListener(fn: (title: string) => void): void {
         this._titleListener = fn;
@@ -118,7 +122,32 @@ export class ItemScreen extends BaseElementEmpty {
         void this.fetchAndRender(() => itemApi.GetById(id));
     }
 
+    /**
+     * End this item's editing session on the server once pending saves land,
+     * so the next edit starts a new revision. Called when the editor switches
+     * item, closes, or the page is hidden or unloaded.
+     */
+    private closeEditingSession(): void {
+        const item = this.item;
+        if (item == null) return;
+        const queue = this._saveQueue;
+        if (queue?.dirty) {
+            void queue.flush().finally(() => itemApi.CloseSession(item.ItemID));
+        } else {
+            itemApi.CloseSession(item.ItemID);
+        }
+    }
+
+    connectedCallback(): void {
+        super.connectedCallback();
+        window.addEventListener('pagehide', this._onPageHide);
+        document.addEventListener('visibilitychange', this._onVisibility);
+    }
+
     disconnectedCallback(): void {
+        this.closeEditingSession();
+        window.removeEventListener('pagehide', this._onPageHide);
+        document.removeEventListener('visibilitychange', this._onVisibility);
         this._unsubscribeSettings?.();
         this._unsubscribeSettings = null;
         this._unregisterPendingWork?.();
@@ -131,6 +160,7 @@ export class ItemScreen extends BaseElementEmpty {
     }
 
     private async fetchAndRender(fetch: () => Promise<Item>): Promise<void> {
+        this.closeEditingSession();
         unregisterContextMenu(this);
         this._sidebarEl = null;
         this._relatedCount = null;

@@ -40,6 +40,7 @@ pub fn register(
 fn event_to_lua(lua: &Lua, event: &ZealotEvent) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     t.set("kind", event.trigger_kind())?;
+    t.set("edited_at", event.edited_at())?;
     match event {
         ZealotEvent::ItemCreated { item, .. } | ZealotEvent::ItemUpdated { item, .. } => {
             set_item(lua, &t, item)?;
@@ -180,10 +181,12 @@ mod tests {
         for make in [
             (|item| ZealotEvent::ItemCreated {
                 account_id: id(1),
+                edited_at: 0,
                 item,
             }) as fn(Item) -> ZealotEvent,
             |item| ZealotEvent::ItemUpdated {
                 account_id: id(1),
+                edited_at: 0,
                 item,
             },
         ] {
@@ -203,11 +206,13 @@ mod tests {
         for make in [
             (|item, type_name| ZealotEvent::TypeAssigned {
                 account_id: id(1),
+                edited_at: 0,
                 item,
                 type_name,
             }) as fn(Item, String) -> ZealotEvent,
             |item, type_name| ZealotEvent::TypeUnassigned {
                 account_id: id(1),
+                edited_at: 0,
                 item,
                 type_name,
             },
@@ -227,6 +232,7 @@ mod tests {
     async fn attribute_set_provides_item_key_and_old_new_values() {
         let event = |old: Option<Attribute>| ZealotEvent::AttributeSet {
             account_id: id(1),
+            edited_at: 0,
             item: sample_item(),
             attribute_key: "Status".to_string(),
             old_value: old,
@@ -257,6 +263,7 @@ mod tests {
     async fn attribute_set_unset_new_value_is_nil() {
         let event = ZealotEvent::AttributeSet {
             account_id: id(1),
+            edited_at: 0,
             item: sample_item(),
             attribute_key: "Status".to_string(),
             old_value: Some(Attribute::Scalar(AttributeScalar::Date(
@@ -276,6 +283,7 @@ mod tests {
     async fn item_delete_provides_item_id_only() {
         let event = ZealotEvent::ItemDeleted {
             account_id: id(1),
+            edited_at: 0,
             item_id: id(42),
         };
         let out = run(
@@ -290,6 +298,7 @@ mod tests {
     async fn comment_add_provides_comment_fields() {
         let event = ZealotEvent::CommentAdded {
             account_id: id(1),
+            edited_at: 0,
             item_id: id(42),
             comment: Comment {
                 comment_id: id(5),

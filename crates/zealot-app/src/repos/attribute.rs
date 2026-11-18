@@ -43,5 +43,12 @@ pub trait AttributeRepo: Debug + Send + Sync {
     -> Result<i64, RepoError>;
     fn delete_attribute_values_for_kind(&self, key: &str, account_id: &Id)
     -> Result<(), RepoError>;
+    /// Soft delete: the kind gets its `deleted` marker.
     fn delete_attribute_kind(&self, key: &str, account_id: &Id) -> Result<(), RepoError>;
+    /// The deleted kind `add_attribute_kind` would bring back for this key.
+    fn find_deleted_attribute_kind(&self, key: &str, account_id: &Id)
+    -> Result<Option<Id>, RepoError>;
+    /// Live items holding a value for this key.
+    fn item_ids_with_values_for_kind(&self, key: &str, account_id: &Id)
+    -> Result<Vec<Id>, RepoError>;
 }
