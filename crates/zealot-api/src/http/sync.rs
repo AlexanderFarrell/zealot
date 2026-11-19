@@ -3,7 +3,7 @@
 
 use axum::{
     Extension, Json, Router,
-    extract::{DefaultBodyLimit, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     middleware,
     routing::{get, post},
 };
@@ -12,11 +12,9 @@ use serde_json::{Value, json};
 use zealot_app::{
     app::AppState,
     services::sync::{HubError, PULL_PAGE, SyncError},
-    sync::{PullPage, PushRequest, PushResponse},
+    sync::{PullPage, PushRequest, PushResponse, ScopeSnapshot},
 };
 use zealot_domain::auth::Actor;
-
-use crate::hub_client::HttpHub;
 
 use crate::http::{
     common::HttpError,
@@ -33,7 +31,15 @@ pub fn routes(state: AppState) -> Router<AppState> {
         )
         .route("/pull", get(pull))
         .route("/run", post(run))
+        .route("/status", get(status))
+        .route("/scopes", get(scopes))
+        .route("/snapshot", get(snapshot))
         .route("/conflicts", get(conflicts))
+        .route("/media-missing", get(media_missing))
+        .route(
+            "/media/{id}",
+            get(media_get).put(media_put).layer(DefaultBodyLimit::max(1024 * 1024 * 1024)),
+        )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             csrf_middleware,
@@ -57,7 +63,7 @@ fn sync_err(err: SyncError) -> HttpError {
         SyncError::NoDevice => HttpError::UserError {
             err: err.to_string(),
         },
-        SyncError::NotHub | SyncError::NotReplica => HttpError::Conflict {
+        SyncError::NotHub | SyncError::NotReplica | SyncError::NoHub | SyncError::NotEmpty => HttpError::Conflict {
             message: err.to_string(),
         },
         SyncError::NotMember(_) => HttpError::Forbidden {
@@ -71,7 +77,11 @@ fn sync_err(err: SyncError) -> HttpError {
                 message: err.to_string(),
             }
         }
-        SyncError::Repo(err) => {
+        SyncError::MediaMissing(_) => HttpError::NotFound,
+        SyncError::MediaHash(_) => HttpError::UserError {
+            err: err.to_string(),
+        },
+        SyncError::Media(_) | SyncError::Repo(_) => {
             tracing::error!("sync error: {err}");
             HttpError::Internal
         }
@@ -157,18 +167,60 @@ async fn pull(
     Ok(Json(page))
 }
 
-/// On a replica: push what's pending, then pull, against the hub in
-/// `ZEALOT_HUB_URL` with the keys in `ZEALOT_HUB_KEYS`.
+/// On a replica: push what's pending, then pull, with the hub this server
+/// was set up with (`zealot-server replica init`).
 async fn run(
     State(state): State<AppState>,
     Extension(actor): Extension<Actor>,
 ) -> Result<Json<Value>, HttpError> {
     require_account(&actor)?;
-    let hub = HttpHub::from_env().map_err(|err| HttpError::Conflict { message: err })?;
-    let report = state.services.sync.sync_now(&hub).map_err(sync_err)?;
+    let sync = state.services.sync.clone();
+    let report = tokio::task::block_in_place(|| sync.sync_configured()).map_err(sync_err)?;
     Ok(Json(
         serde_json::to_value(report).map_err(|_| HttpError::Internal)?,
     ))
+}
+
+/// On a replica: its hub and how the last sync went.
+async fn status(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> Result<Json<Value>, HttpError> {
+    require_account(&actor)?;
+    let counter = state.services.sync.id_counter().map_err(sync_err)?;
+    let mut status =
+        serde_json::to_value(state.services.sync.status()).map_err(|_| HttpError::Internal)?;
+    status["role"] = json!(counter.role.as_str());
+    status["ids_left"] = json!(counter.remaining().map(|r| r + counter.queued));
+    Ok(Json(status))
+}
+
+/// On the hub: the scopes the caller belongs to.
+async fn scopes(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> Result<Json<Value>, HttpError> {
+    let account = require_account(&actor)?;
+    let scopes = state.services.sync.scopes_for(&account).map_err(sync_err)?;
+    Ok(Json(json!({ "scopes": scopes })))
+}
+
+#[derive(Deserialize)]
+struct SnapshotParams {
+    scope: i64,
+}
+
+/// On the hub: everything in one scope, for a member's new replica.
+async fn snapshot(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    Query(params): Query<SnapshotParams>,
+) -> Result<Json<ScopeSnapshot>, HttpError> {
+    let account = require_account(&actor)?;
+    let sync = state.services.sync.clone();
+    let snapshot = tokio::task::block_in_place(|| sync.snapshot(&account, params.scope))
+        .map_err(sync_err)?;
+    Ok(Json(snapshot))
 }
 
 #[derive(Deserialize)]
@@ -189,4 +241,40 @@ async fn conflicts(
         .conflicts(&account, params.limit.unwrap_or(200))
         .map_err(sync_err)?;
     Ok(Json(json!({ "entries": entries })))
+}
+
+/// On the hub: a media file's bytes, by manifest row.
+async fn media_get(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    Path(id): Path<i64>,
+) -> Result<Vec<u8>, HttpError> {
+    let account = require_account(&actor)?;
+    let sync = state.services.sync.clone();
+    tokio::task::block_in_place(|| sync.media_bytes(&account, id)).map_err(sync_err)
+}
+
+/// On the hub: a replica's bytes for a manifest row, checked by hash.
+async fn media_put(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    Path(id): Path<i64>,
+    body: axum::body::Bytes,
+) -> Result<axum::http::StatusCode, HttpError> {
+    let account = require_account(&actor)?;
+    let sync = state.services.sync.clone();
+    tokio::task::block_in_place(|| sync.store_media_bytes(&account, id, &body))
+        .map_err(sync_err)?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+/// On the hub: manifest rows in the caller's scopes with no bytes here.
+async fn media_missing(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> Result<Json<Value>, HttpError> {
+    let account = require_account(&actor)?;
+    let sync = state.services.sync.clone();
+    let ids = tokio::task::block_in_place(|| sync.missing_media(&account)).map_err(sync_err)?;
+    Ok(Json(json!({ "media_ids": ids })))
 }

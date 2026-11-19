@@ -1,13 +1,27 @@
-use zealot_app::repos::{
-    common::RepoError,
-    sync::{IdCounter, IdLease, NodeRole, SyncRepo, SystemRow},
+use zealot_app::{
+    repos::{
+        common::RepoError,
+        revision::SyncTable,
+        sync::{IdCounter, IdLease, MediaRow, NodeRole, SyncRepo, SystemRow},
+    },
+    sync::WireMember,
 };
 use zealot_domain::common::id::Id;
 
 use crate::{
     db::PgDb,
-    repos::sync_common::{MAX_SYNCED_ID_SQL, block, refuse_on_replica, to_lease},
+    repos::{
+        revision_common::{primary_key, scope_expr},
+        sync_common::{MAX_SYNCED_ID_SQL, block, refuse_on_replica, to_lease, to_media},
+    },
 };
+
+/// A replica is the local daemon, which runs on SQLite (Design §2).
+fn sqlite_only() -> RepoError {
+    RepoError::DatabaseError {
+        err: "a replica runs on SQLite; Postgres serves only as a hub".into(),
+    }
+}
 
 #[derive(Debug)]
 pub struct SyncPostgresRepo {
@@ -165,6 +179,114 @@ impl SyncRepo for SyncPostgresRepo {
             Ok(sqlx::query_scalar("SELECT scope_id::bigint FROM scope ORDER BY scope_id")
                 .fetch_all(&self.pool)
                 .await?)
+        })
+    }
+
+    fn list_scope_rows(&self, table: SyncTable, scope_id: &Id) -> Result<Vec<Id>, RepoError> {
+        let sql = format!(
+            "SELECT t.{pk}::bigint FROM {t} t WHERE {scope} = $1 ORDER BY t.{pk}",
+            pk = primary_key(table),
+            t = table.as_str(),
+            scope = scope_expr(table),
+        );
+        block(async {
+            let ids: Vec<i64> = sqlx::query_scalar(&sql)
+                .bind(i64::from(*scope_id))
+                .fetch_all(&self.pool)
+                .await?;
+            ids.into_iter()
+                .map(|id| {
+                    Id::try_from(id).map_err(|_| RepoError::DatabaseError {
+                        err: format!("bad row id {id}"),
+                    })
+                })
+                .collect()
+        })
+    }
+
+    fn install_scope(&self, _scope_id: &Id, _name: &str) -> Result<(), RepoError> {
+        Err(sqlite_only())
+    }
+
+    fn install_members(&self, _scope_id: &Id, _members: &[WireMember]) -> Result<(), RepoError> {
+        Err(sqlite_only())
+    }
+
+    fn renumber_system_rows(&self) -> Result<(), RepoError> {
+        Err(sqlite_only())
+    }
+
+    fn item_times(&self, item_ids: &[Id]) -> Result<Vec<(Id, i64, i64)>, RepoError> {
+        let ids: Vec<i64> = item_ids.iter().map(|i| i64::from(*i)).collect();
+        block(async {
+            let rows: Vec<(i64, i64, i64)> = sqlx::query_as(
+                "SELECT item_id::bigint, extract(epoch from created_at)::bigint, extract(epoch from updated_at)::bigint
+                 FROM item WHERE item_id = ANY($1)",
+            )
+            .bind(&ids)
+            .fetch_all(&self.pool)
+            .await?;
+            Ok(rows
+                .into_iter()
+                .filter_map(|(id, c, u)| Id::try_from(id).ok().map(|id| (id, c, u)))
+                .collect())
+        })
+    }
+
+    fn set_item_times(
+        &self,
+        item_id: &Id,
+        created: i64,
+        updated: Option<i64>,
+    ) -> Result<(), RepoError> {
+        block(async {
+            sqlx::query(
+                "UPDATE item SET created_at = to_timestamp($1),
+                     updated_at = COALESCE(to_timestamp($2), updated_at)
+                 WHERE item_id = $3",
+            )
+            .bind(created as f64)
+            .bind(updated.map(|u| u as f64))
+            .bind(i64::from(*item_id))
+            .execute(&self.pool)
+            .await?;
+            Ok(())
+        })
+    }
+
+    fn next_id(&self) -> Result<Id, RepoError> {
+        block(async {
+            let next: i64 = sqlx::query_scalar("SELECT zealot_next_id()")
+                .fetch_one(&self.pool)
+                .await?;
+            Id::try_from(next).map_err(|_| RepoError::DatabaseError {
+                err: format!("bad next id {next}"),
+            })
+        })
+    }
+
+    fn list_media(&self, scope_id: &Id) -> Result<Vec<MediaRow>, RepoError> {
+        block(async {
+            let rows: Vec<(i64, i64, String, i64, String, Option<i64>)> = sqlx::query_as(
+                "SELECT media_id, scope_id, path, size, hash, deleted FROM media_file
+                 WHERE scope_id = $1 ORDER BY path, media_id",
+            )
+            .bind(i64::from(*scope_id))
+            .fetch_all(&self.pool)
+            .await?;
+            rows.into_iter().map(to_media).collect()
+        })
+    }
+
+    fn get_media(&self, media_id: &Id) -> Result<Option<MediaRow>, RepoError> {
+        block(async {
+            let row: Option<(i64, i64, String, i64, String, Option<i64>)> = sqlx::query_as(
+                "SELECT media_id, scope_id, path, size, hash, deleted FROM media_file WHERE media_id = $1",
+            )
+            .bind(i64::from(*media_id))
+            .fetch_optional(&self.pool)
+            .await?;
+            row.map(to_media).transpose()
         })
     }
 }

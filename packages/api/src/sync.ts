@@ -43,7 +43,25 @@ export interface IdCounter {
     remaining: number | null;
 }
 
+/** A replica's hub and how the last sync went. */
+export interface SyncStatus {
+    role: "hub" | "replica";
+    configured: boolean;
+    hub_url: string | null;
+    /** Milliseconds since the epoch. */
+    last_run: number | null;
+    last_ok: number | null;
+    last_error: string | null;
+    last_report: SyncReport | null;
+    ids_left: number | null;
+}
+
 export class SyncAPI extends BaseAPI {
+    /** On a replica: its hub and the last sync. */
+    async Status(): Promise<SyncStatus> {
+        return await get_json(`${this.baseUrl}/sync/status`) as SyncStatus;
+    }
+
     /** Lost and rejected edits in your scopes, newest first. */
     async Conflicts(limit = 200): Promise<SyncConflict[]> {
         const result = await get_json(`${this.baseUrl}/sync/conflicts?limit=${limit}`);

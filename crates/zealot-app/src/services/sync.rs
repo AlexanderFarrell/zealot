@@ -16,7 +16,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt::Debug,
-    sync::Arc,
+    sync::{Arc, Mutex, RwLock},
 };
 
 use serde::Serialize;
@@ -33,12 +33,17 @@ use crate::{
             LIFECYCLE_FIELDS, Revision, RevisionRepo, RevisionState, StoredRevision, SyncTable,
         },
         scope::ScopeRepo,
-        sync::{IdCounter, IdLease, LEASE_SIZE, LeaseState, NodeRole, PROMOTION_JUMP, SyncRepo},
+        sync::{
+            IdCounter, IdLease, LEASE_SIZE, LeaseState, MediaRow, NodeRole, PROMOTION_JUMP,
+            SyncRepo,
+        },
     },
+    ports::media::MediaPort,
     services::item::ItemService,
     sync::{
-        ChangeSetOutcome, FieldOutcome, FieldResult, PullPage, PushResult, SystemNames,
-        WireChangeSet, WireError, WireRevision, from_wire, to_wire, value_from_wire, value_to_wire,
+        ChangeSetOutcome, FieldOutcome, FieldResult, PullPage, PushResult, ScopeSnapshot,
+        SnapshotRow, SystemNames, WireChangeSet, WireError, WireMember, WireRevision, WireScope,
+        from_wire, to_wire, value_from_wire, value_to_wire,
     },
 };
 
@@ -61,6 +66,20 @@ pub enum SyncError {
     NotReplica,
     #[error("not a member of scope {0}")]
     NotMember(i64),
+    /// This replica has no hub configured.
+    #[error("this server has no hub; run `zealot-server replica init` first")]
+    NoHub,
+    /// No such media file, or its bytes aren't here or on the hub.
+    #[error("media file not found: {0}")]
+    MediaMissing(String),
+    /// Bytes that don't match the manifest's hash.
+    #[error("media file {0} doesn't match its hash")]
+    MediaHash(String),
+    #[error("media: {0}")]
+    Media(String),
+    /// Bootstrap needs a database that holds nothing yet.
+    #[error("this database already holds data; a replica starts from an empty one")]
+    NotEmpty,
     #[error("hub: {0}")]
     Hub(#[from] HubError),
     #[error(transparent)]
@@ -93,6 +112,31 @@ pub trait HubPort: Send + Sync {
     ) -> Result<Vec<PushResult>, HubError>;
     /// Accepted revisions of a scope after `after`.
     fn pull(&self, scope_id: i64, after: i64, limit: i64) -> Result<PullPage, HubError>;
+    /// The scopes the pulling user belongs to.
+    fn scopes(&self) -> Result<Vec<WireScope>, HubError>;
+    /// Everything in one scope, for bootstrap.
+    fn snapshot(&self, scope_id: i64) -> Result<ScopeSnapshot, HubError>;
+    /// A new block of IDs for this device.
+    fn lease(&self) -> Result<IdLease, HubError>;
+    /// A media file's bytes, by manifest row.
+    fn media_get(&self, media_id: i64) -> Result<Vec<u8>, HubError>;
+    /// Give the hub a media file's bytes, by manifest row.
+    fn media_put(&self, media_id: i64, bytes: &[u8]) -> Result<(), HubError>;
+    /// Manifest rows in the user's scopes whose bytes the hub doesn't have.
+    fn media_missing(&self) -> Result<Vec<i64>, HubError>;
+}
+
+/// The last sync this replica ran, for the person or app watching it.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SyncStatus {
+    /// Whether this server is a replica with a hub to sync with.
+    pub configured: bool,
+    pub hub_url: Option<String>,
+    /// Milliseconds since the epoch.
+    pub last_run: Option<i64>,
+    pub last_ok: Option<i64>,
+    pub last_error: Option<String>,
+    pub last_report: Option<SyncReport>,
 }
 
 /// What one sync did, for the person who ran it.
@@ -119,6 +163,40 @@ pub struct SyncService {
     accounts: Option<Arc<dyn AccountRepo>>,
     item: Option<Arc<ItemService>>,
     change_sets: Option<Arc<ChangeSets>>,
+    /// This replica's hub, once the server has one configured.
+    hub: RwLock<Option<(String, Arc<dyn HubPort>)>>,
+    status: Mutex<SyncStatus>,
+    /// One sync at a time: the loop and "Sync now" share it.
+    running: Mutex<()>,
+    /// Media files on this server, for the manifest's bytes.
+    media: Option<Arc<dyn MediaPort>>,
+    /// Download every media file after a sync (Spec R13).
+    keep_all_media: std::sync::atomic::AtomicBool,
+}
+
+impl Debug for dyn HubPort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HubPort")
+    }
+}
+
+/// Snapshot tables in the order a replica creates them: types and kinds
+/// before the items that use them, items before what hangs off them.
+const SNAPSHOT_ORDER: [SyncTable; 9] = [
+    SyncTable::ItemType,
+    SyncTable::AttributeKind,
+    SyncTable::Rule,
+    SyncTable::Item,
+    SyncTable::Comment,
+    SyncTable::TimeBlock,
+    SyncTable::StatisticEntry,
+    SyncTable::RepeatEntry,
+    SyncTable::MediaFile,
+];
+
+/// Fields that point at other rows, written once every row exists.
+fn is_link_field(field: &str) -> bool {
+    field == "types" || field == "kinds" || field == "deleted" || field.starts_with("attr:")
 }
 
 /// A row's fields as written by sync, in order.
@@ -133,7 +211,24 @@ impl SyncService {
             accounts: None,
             item: None,
             change_sets: None,
+            hub: RwLock::new(None),
+            status: Mutex::new(SyncStatus::default()),
+            running: Mutex::new(()),
+            media: None,
+            keep_all_media: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// The media files the manifest describes.
+    pub fn with_media(mut self, media: &Arc<dyn MediaPort>) -> Self {
+        self.media = Some(Arc::clone(media));
+        self
+    }
+
+    /// Download every media file after each sync, not only on first open.
+    pub fn set_keep_all_media(&self, keep: bool) {
+        self.keep_all_media
+            .store(keep, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Push and pull need the revisions and the write path.
@@ -242,6 +337,110 @@ impl SyncService {
             scope_id,
             revisions,
             seq,
+            members: self.wire_members(&scope)?,
+        })
+    }
+
+    /// The scope's users as a replica stores them.
+    fn wire_members(&self, scope: &Id) -> Result<Vec<WireMember>, SyncError> {
+        let p = self.parts();
+        let mut out = Vec::new();
+        for m in p.scopes.list_members(scope)? {
+            let Some(account) = p.accounts.get_account_by_id(&m.account_id)? else {
+                continue;
+            };
+            out.push(WireMember {
+                account_id: i64::from(m.account_id),
+                username: account.username,
+                email: account.email.to_string(),
+                given_name: account.given_name,
+                surname: account.surname,
+                kind: m.kind.as_str().to_string(),
+                role: m.role.as_str().to_string(),
+            });
+        }
+        Ok(out)
+    }
+
+    /// On the hub: the scopes this user belongs to.
+    pub fn scopes_for(&self, account: &Account) -> Result<Vec<WireScope>, SyncError> {
+        if self.role()? != NodeRole::Hub {
+            return Err(SyncError::NotHub);
+        }
+        Ok(self
+            .parts()
+            .scopes
+            .list_scopes_for_account(&account.account_id)?
+            .into_iter()
+            .map(|m| WireScope {
+                scope_id: i64::from(m.scope.scope_id),
+                name: m.scope.name,
+                role: m.role.as_str().to_string(),
+            })
+            .collect())
+    }
+
+    /// On the hub: everything in a scope, for a member's new replica. The
+    /// sequence is read first, so an edit landing meanwhile is in the rows
+    /// and also pulled again after; applying it twice changes nothing.
+    pub fn snapshot(&self, account: &Account, scope_id: i64) -> Result<ScopeSnapshot, SyncError> {
+        if self.role()? != NodeRole::Hub {
+            return Err(SyncError::NotHub);
+        }
+        let p = self.parts();
+        let scope = Id::try_from(scope_id).map_err(|_| SyncError::NotMember(scope_id))?;
+        let role = p
+            .scopes
+            .get_role(&scope, &account.account_id)?
+            .ok_or(SyncError::NotMember(scope_id))?;
+        let name = p
+            .scopes
+            .list_scopes_for_account(&account.account_id)?
+            .into_iter()
+            .find(|m| m.scope.scope_id == scope)
+            .map(|m| m.scope.name)
+            .unwrap_or_default();
+        let names = self.system_names()?;
+        let seq = p.revisions.scope_seq(&scope)?;
+        let members = self.wire_members(&scope)?;
+        let mut rows = Vec::new();
+        for table in SNAPSHOT_ORDER {
+            let ids = self.repo.list_scope_rows(table, &scope)?;
+            let mut snap = p.revisions.snapshot(table, &ids)?;
+            let times: HashMap<Id, (i64, i64)> = if table == SyncTable::Item {
+                self.repo
+                    .item_times(&ids)?
+                    .into_iter()
+                    .map(|(id, c, u)| (id, (c, u)))
+                    .collect()
+            } else {
+                HashMap::new()
+            };
+            for id in ids {
+                let Some(row) = snap.remove(&id) else { continue };
+                let mut fields = serde_json::Map::new();
+                for (field, value) in row.fields {
+                    if let Some(v) = value_to_wire(&field, Some(&value), &names)? {
+                        fields.insert(field, v);
+                    }
+                }
+                rows.push(SnapshotRow {
+                    table: table.as_str().to_string(),
+                    row_id: i64::from(id),
+                    fields,
+                    times: times.get(&id).copied(),
+                });
+            }
+        }
+        Ok(ScopeSnapshot {
+            scope: WireScope {
+                scope_id,
+                name,
+                role: role.as_str().to_string(),
+            },
+            seq,
+            members,
+            rows,
         })
     }
 
@@ -359,6 +558,7 @@ impl SyncService {
         }
 
         let author = account.clone();
+        let media_before = self.media_rows(plan.iter().map(|rp| (rp.row.table, rp.row.row_id)))?;
         let applied = p.change_sets.run_with(
             ChangeOptions {
                 account_id: account.account_id,
@@ -373,6 +573,9 @@ impl SyncService {
                         p.change_sets.created(table, row_id)?;
                         p.revisions
                             .create_row(table, &row_id, &rp.row.scope_id, &rp.writes)?;
+                        if table == SyncTable::Item {
+                            self.repo.set_item_times(&row_id, edited_at / 1000, None)?;
+                        }
                     } else if !rp.writes.is_empty() {
                         p.change_sets.touch(table, &[row_id])?;
                         p.revisions.write_fields(table, &row_id, &rp.writes)?;
@@ -418,6 +621,7 @@ impl SyncService {
             // A write the schema refused: the whole change set is rejected.
             return self.reject(&cs, edited_at, device, names, err.to_string());
         }
+        self.follow_media(media_before);
 
         let mut results = Vec::new();
         for rp in &plan {
@@ -625,6 +829,163 @@ impl SyncService {
         self.push_pending(hub, &names, &mut report)?;
         self.pull_all(hub, &names, &mut report)?;
         Ok(report)
+    }
+
+    /// Give this replica its hub. The server sets it at start from its
+    /// replica config; [`SyncService::sync_configured`] then uses it.
+    pub fn set_hub(&self, url: &str, hub: Arc<dyn HubPort>) {
+        *self.hub.write().expect("hub lock") = Some((url.to_string(), hub));
+        let mut status = self.status.lock().expect("status lock");
+        status.configured = true;
+        status.hub_url = Some(url.to_string());
+    }
+
+    pub fn status(&self) -> SyncStatus {
+        self.status.lock().expect("status lock").clone()
+    }
+
+    /// Sync with the configured hub: renew the lease when it runs low, push,
+    /// pull. Records the outcome in [`SyncService::status`]. One sync runs at
+    /// a time; a call while one runs waits for it.
+    pub fn sync_configured(&self) -> Result<SyncReport, SyncError> {
+        let hub = self
+            .hub
+            .read()
+            .expect("hub lock")
+            .as_ref()
+            .map(|(_, h)| Arc::clone(h))
+            .ok_or(SyncError::NoHub)?;
+        let _one = self.running.lock().expect("sync lock");
+        let started = now_ms();
+        let first = status_is_new(&self.status);
+        let had_media = self.pending_media()?;
+        let result = self
+            .renew_lease(hub.as_ref())
+            .and_then(|_| self.sync_now(hub.as_ref()))
+            .and_then(|report| {
+                if first || had_media {
+                    self.send_media(hub.as_ref())?;
+                }
+                if self.keep_all_media.load(std::sync::atomic::Ordering::Relaxed)
+                    && (first || report.pulled > 0)
+                {
+                    self.fetch_all_media(hub.as_ref())?;
+                }
+                Ok(report)
+            });
+        let mut status = self.status.lock().expect("status lock");
+        status.last_run = Some(started);
+        match &result {
+            Ok(report) => {
+                status.last_ok = Some(started);
+                status.last_error = None;
+                status.last_report = Some(report.clone());
+            }
+            Err(err) => status.last_error = Some(err.to_string()),
+        }
+        result
+    }
+
+    /// Ask the hub for another lease when this replica has under half a
+    /// lease of IDs left, counting queued leases. Offline, it carries on
+    /// with what it has (Spec R21).
+    pub fn renew_lease(&self, hub: &dyn HubPort) -> Result<(), SyncError> {
+        let counter = self.repo.id_counter()?;
+        if counter.role != NodeRole::Replica {
+            return Err(SyncError::NotReplica);
+        }
+        if counter.remaining().unwrap_or(0) + counter.queued >= LEASE_SIZE / 2 {
+            return Ok(());
+        }
+        let lease = hub.lease()?;
+        self.install_lease(&lease)
+    }
+
+    /// Set up a new replica from its hub (Design §4 bootstrap): take a
+    /// lease, move this install's system types and kinds out of the hub's
+    /// way, then install a snapshot of every scope the user belongs to.
+    /// Needs a database that holds no scope yet.
+    pub fn bootstrap(&self, hub: &dyn HubPort) -> Result<Vec<WireScope>, SyncError> {
+        if !self.repo.list_scope_ids()?.is_empty() {
+            return Err(SyncError::NotEmpty);
+        }
+        self.make_replica()?;
+        let lease = hub.lease()?;
+        self.install_lease(&lease)?;
+        self.repo.renumber_system_rows()?;
+        let scopes = hub.scopes()?;
+        for scope in &scopes {
+            let snapshot = hub.snapshot(scope.scope_id)?;
+            self.install_snapshot(snapshot)?;
+        }
+        Ok(scopes)
+    }
+
+    /// Hold one scope as the hub sent it: users, rows, and the sequence to
+    /// pull from. Writes record no revisions; history starts at the hub's.
+    pub fn install_snapshot(&self, snapshot: ScopeSnapshot) -> Result<(), SyncError> {
+        let p = self.parts();
+        let names = self.system_names()?;
+        let scope = Id::try_from(snapshot.scope.scope_id)
+            .map_err(|_| SyncError::NotMember(snapshot.scope.scope_id))?;
+        self.repo.install_scope(&scope, &snapshot.scope.name)?;
+        self.repo.install_members(&scope, &snapshot.members)?;
+        let owner = self.scope_owner(scope)?;
+
+        // Rows first with their own columns, then the fields that point at
+        // other rows, once every row exists.
+        let mut rows: Vec<(SyncTable, Id, Writes, Writes)> = Vec::new();
+        let mut times = Vec::new();
+        for row in snapshot.rows {
+            let (Some(table), Ok(row_id)) =
+                (SyncTable::from_name(&row.table), Id::try_from(row.row_id))
+            else {
+                continue;
+            };
+            let (mut own, mut links) = (Writes::new(), Writes::new());
+            for (field, value) in row.fields {
+                let value = value_from_wire(&field, Some(&value), &names)?;
+                if is_link_field(&field) {
+                    links.push((field, value));
+                } else {
+                    own.push((field, value));
+                }
+            }
+            if let Some((created, updated)) = row.times {
+                times.push((row_id, created, updated));
+            }
+            rows.push((table, row_id, own, links));
+        }
+        p.change_sets.run_with(
+            ChangeOptions {
+                account_id: owner.account_id,
+                device: None,
+                edited_at: Some(now_ms()),
+                record: false,
+            },
+            || -> Result<(), SyncError> {
+                for (table, row_id, own, _) in &rows {
+                    p.revisions.create_row(*table, row_id, &scope, own)?;
+                }
+                for (table, row_id, _, links) in &rows {
+                    if !links.is_empty() {
+                        p.revisions.write_fields(*table, row_id, links)?;
+                    }
+                }
+                p.revisions.set_scope_seq(&scope, snapshot.seq)?;
+                Ok(())
+            },
+        )?;
+        // Headings, links and counts are derived here, not synced (Design §8).
+        for (table, row_id, _, _) in &rows {
+            if *table == SyncTable::Item {
+                self.resync(row_id, &owner)?;
+            }
+        }
+        for (item, created, updated) in times {
+            self.repo.set_item_times(&item, created, Some(updated))?;
+        }
+        Ok(())
     }
 
     fn push_pending(
@@ -863,6 +1224,9 @@ impl SyncService {
             loop {
                 let after = p.revisions.scope_seq(&scope)?;
                 let page = hub.pull(i64::from(scope), after, PULL_PAGE)?;
+                if !page.members.is_empty() {
+                    self.repo.install_members(&scope, &page.members)?;
+                }
                 if page.revisions.is_empty() {
                     break;
                 }
@@ -918,7 +1282,8 @@ impl SyncService {
         for group in groups {
             report.pulled += group.len();
             // Rows in first-seen order, with the fields to write.
-            let mut rows: Vec<(SyncTable, Id, bool, Writes)> = Vec::new();
+            // Rows with, when the group creates them, the time they were made.
+            let mut rows: Vec<(SyncTable, Id, Option<i64>, Writes)> = Vec::new();
             let mut stored = Vec::new();
             for rev in &group {
                 let (Some(table), Ok(row_id)) =
@@ -947,12 +1312,12 @@ impl SyncService {
                 {
                     Some(i) => i,
                     None => {
-                        rows.push((table, row_id, false, Vec::new()));
+                        rows.push((table, row_id, None, Vec::new()));
                         rows.len() - 1
                     }
                 };
                 if rev.field == "created" {
-                    rows[idx].2 = true;
+                    rows[idx].2 = Some(rev.edited_at);
                     continue;
                 }
                 if pending.contains(&(rev.table.clone(), rev.row_id, rev.field.clone())) {
@@ -967,6 +1332,7 @@ impl SyncService {
                 writes.retain(|(f, _)| *f != rev.field);
                 writes.push((rev.field.clone(), rev.after.clone()));
             }
+            let media_before = self.media_rows(rows.iter().map(|(t, r, _, _)| (*t, *r)))?;
             p.change_sets.run_with(
                 ChangeOptions {
                     account_id: owner.account_id,
@@ -981,8 +1347,11 @@ impl SyncService {
                             .revisions
                             .snapshot(*table, &[*row_id])?
                             .contains_key(row_id);
-                        if !exists && *creates {
+                        if let (false, Some(made)) = (exists, creates) {
                             p.revisions.create_row(*table, row_id, &scope, writes)?;
+                            if *table == SyncTable::Item {
+                                self.repo.set_item_times(row_id, made / 1000, None)?;
+                            }
                         } else if exists && !writes.is_empty() {
                             p.revisions.write_fields(*table, row_id, writes)?;
                         } else {
@@ -999,6 +1368,7 @@ impl SyncService {
                     Ok(())
                 },
             )?;
+            self.follow_media(media_before);
         }
         Ok(())
     }
@@ -1022,6 +1392,415 @@ impl SyncService {
             .filter(|r| r.field == field && r.state == "accepted")
             .filter_map(|r| r.hub_seq)
             .max())
+    }
+
+
+    // ----- Media manifest (Design §5) -----
+
+    fn media_port(&self) -> Result<&Arc<dyn MediaPort>, SyncError> {
+        self.media
+            .as_ref()
+            .ok_or_else(|| SyncError::Media("no media store".into()))
+    }
+
+    /// The scope a user's media belongs to: the one they own. Users who own
+    /// none (agents) keep files outside the manifest.
+    fn media_scope(&self, account: &Account) -> Result<Option<Id>, SyncError> {
+        Ok(self
+            .parts()
+            .scopes
+            .get_home_scope(&account.account_id)?
+            .map(|s| s.scope_id))
+    }
+
+    /// Record a file just written: a new manifest row, or the existing one's
+    /// new size and hash.
+    pub fn media_written(&self, account: &Account, path: &str, bytes: &[u8]) -> Result<(), SyncError> {
+        let Some(scope) = self.media_scope(account)? else {
+            return Ok(());
+        };
+        let p = self.parts();
+        let size = bytes.len() as i64;
+        let hash = sha256(bytes);
+        let existing = self
+            .repo
+            .list_media(&scope)?
+            .into_iter()
+            .find(|m| m.path == path);
+        p.change_sets.run(account, || -> Result<(), SyncError> {
+            let mut writes: Writes = vec![
+                ("size".into(), Some(Value::from(size))),
+                ("hash".into(), Some(Value::from(hash.clone()))),
+            ];
+            match existing {
+                Some(row) => {
+                    if row.deleted.is_some() {
+                        writes.push(("deleted".into(), None));
+                    } else if row.size == size && row.hash == hash {
+                        return Ok(());
+                    }
+                    p.change_sets.touch(SyncTable::MediaFile, &[row.media_id])?;
+                    p.revisions
+                        .write_fields(SyncTable::MediaFile, &row.media_id, &writes)?;
+                }
+                None => {
+                    let id = self.repo.next_id()?;
+                    p.change_sets.created(SyncTable::MediaFile, id)?;
+                    writes.insert(0, ("path".into(), Some(Value::from(path))));
+                    p.revisions
+                        .create_row(SyncTable::MediaFile, &id, &scope, &writes)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Record a move: the file, or every file under the folder.
+    pub fn media_moved(&self, account: &Account, from: &str, to: &str) -> Result<(), SyncError> {
+        let Some(scope) = self.media_scope(account)? else {
+            return Ok(());
+        };
+        let p = self.parts();
+        let moved: Vec<(Id, String)> = self
+            .repo
+            .list_media(&scope)?
+            .into_iter()
+            .filter(|m| m.deleted.is_none())
+            .filter_map(|m| under(&m.path, from).map(|rest| (m.media_id, format!("{to}{rest}"))))
+            .collect();
+        if moved.is_empty() {
+            return Ok(());
+        }
+        p.change_sets.run(account, || -> Result<(), SyncError> {
+            let ids: Vec<Id> = moved.iter().map(|(id, _)| *id).collect();
+            p.change_sets.touch(SyncTable::MediaFile, &ids)?;
+            for (id, path) in &moved {
+                p.revisions.write_fields(
+                    SyncTable::MediaFile,
+                    id,
+                    &[("path".into(), Some(Value::from(path.clone())))],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Record a delete: the file, or every file under the folder.
+    pub fn media_removed(&self, account: &Account, path: &str) -> Result<(), SyncError> {
+        let Some(scope) = self.media_scope(account)? else {
+            return Ok(());
+        };
+        let p = self.parts();
+        let gone: Vec<Id> = self
+            .repo
+            .list_media(&scope)?
+            .into_iter()
+            .filter(|m| m.deleted.is_none() && under(&m.path, path).is_some())
+            .map(|m| m.media_id)
+            .collect();
+        if gone.is_empty() {
+            return Ok(());
+        }
+        p.change_sets.run(account, || -> Result<(), SyncError> {
+            p.change_sets.touch(SyncTable::MediaFile, &gone)?;
+            for id in &gone {
+                p.revisions.write_fields(
+                    SyncTable::MediaFile,
+                    id,
+                    &[("deleted".into(), Some(Value::from(now_ms() / 1000)))],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Add every file in the owner's media folder that the manifest doesn't
+    /// list yet, or lists with another size: files from before the manifest,
+    /// or copied in by hand. Returns how many rows changed.
+    pub fn scan_media(&self, owner: &Account) -> Result<usize, SyncError> {
+        let Some(scope) = self.media_scope(owner)? else {
+            return Ok(0);
+        };
+        let port = self.media_port()?;
+        let known: HashMap<String, MediaRow> = self
+            .repo
+            .list_media(&scope)?
+            .into_iter()
+            .filter(|m| m.deleted.is_none())
+            .map(|m| (m.path.clone(), m))
+            .collect();
+        let mut changed = 0;
+        let mut folders = vec![std::path::PathBuf::new()];
+        while let Some(folder) = folders.pop() {
+            let stats = port
+                .get(&folder, owner)
+                .map_err(|e| SyncError::Media(e.to_string()))?;
+            for stat in stats {
+                let rel = stat.path().to_path_buf();
+                if stat.is_folder() {
+                    folders.push(rel);
+                    continue;
+                }
+                let path = rel.to_string_lossy().replace('\\', "/");
+                if known
+                    .get(&path)
+                    .is_some_and(|m| m.size == stat.size_bytes())
+                {
+                    continue;
+                }
+                let Some(file) = port
+                    .download(&rel, owner)
+                    .map_err(|e| SyncError::Media(e.to_string()))?
+                else {
+                    continue;
+                };
+                self.media_written(owner, &path, &file.bytes)?;
+                changed += 1;
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Scan every scope's media folder into the manifest (the hub, or a
+    /// standalone install, at start). Returns how many rows changed.
+    pub fn scan_all_media(&self) -> Result<usize, SyncError> {
+        let mut changed = 0;
+        for scope in self.repo.list_scope_ids()? {
+            let Ok(scope) = Id::try_from(scope) else { continue };
+            changed += self.scan_media(&self.scope_owner(scope)?)?;
+        }
+        Ok(changed)
+    }
+
+    fn scope_owner_media(&self, row: &MediaRow) -> Result<Account, SyncError> {
+        self.scope_owner(row.scope_id)
+    }
+
+    /// On the hub: a manifest row's bytes, for a member of its scope.
+    pub fn media_bytes(&self, account: &Account, media_id: i64) -> Result<Vec<u8>, SyncError> {
+        let row = self.member_media(account, media_id, false)?;
+        let owner = self.scope_owner_media(&row)?;
+        self.media_port()?
+            .download(std::path::Path::new(&row.path), &owner)
+            .map_err(|e| SyncError::Media(e.to_string()))?
+            .map(|f| f.bytes)
+            .ok_or(SyncError::MediaMissing(row.path))
+    }
+
+    /// On the hub: keep the bytes a replica sends for a manifest row, when
+    /// they match its hash. Editors and owners only.
+    pub fn store_media_bytes(
+        &self,
+        account: &Account,
+        media_id: i64,
+        bytes: &[u8],
+    ) -> Result<(), SyncError> {
+        let row = self.member_media(account, media_id, true)?;
+        if sha256(bytes) != row.hash {
+            return Err(SyncError::MediaHash(row.path));
+        }
+        let owner = self.scope_owner_media(&row)?;
+        self.write_media_file(&row.path, bytes, &owner)
+    }
+
+    /// On the hub: live manifest rows in the user's scopes with no bytes here.
+    pub fn missing_media(&self, account: &Account) -> Result<Vec<i64>, SyncError> {
+        let p = self.parts();
+        let port = self.media_port()?;
+        let mut out = Vec::new();
+        for m in p.scopes.list_scopes_for_account(&account.account_id)? {
+            let owner = self.scope_owner(m.scope.scope_id)?;
+            for row in self.repo.list_media(&m.scope.scope_id)? {
+                if row.deleted.is_some() {
+                    continue;
+                }
+                let here = port
+                    .exists(std::path::Path::new(&row.path), &owner)
+                    .map_err(|e| SyncError::Media(e.to_string()))?;
+                if !here {
+                    out.push(i64::from(row.media_id));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn member_media(&self, account: &Account, media_id: i64, write: bool) -> Result<MediaRow, SyncError> {
+        let id = Id::try_from(media_id).map_err(|_| SyncError::MediaMissing(media_id.to_string()))?;
+        let row = self
+            .repo
+            .get_media(&id)?
+            .filter(|r| r.deleted.is_none())
+            .ok_or_else(|| SyncError::MediaMissing(media_id.to_string()))?;
+        let role = self
+            .parts()
+            .scopes
+            .get_role(&row.scope_id, &account.account_id)?
+            .ok_or(SyncError::NotMember(i64::from(row.scope_id)))?;
+        if write && role == ScopeRole::Viewer {
+            return Err(SyncError::NotMember(i64::from(row.scope_id)));
+        }
+        Ok(row)
+    }
+
+    fn write_media_file(&self, path: &str, bytes: &[u8], owner: &Account) -> Result<(), SyncError> {
+        self.media_port()?
+            .upload(std::path::Path::new(path), &bytes.to_vec(), owner)
+            .map_err(|e| SyncError::Media(e.to_string()))?;
+        Ok(())
+    }
+
+    /// On a replica: bring a file's bytes from the hub when the manifest
+    /// lists it and it isn't here. Returns whether it fetched.
+    pub fn fetch_media(&self, account: &Account, path: &str) -> Result<bool, SyncError> {
+        let hub = self
+            .hub
+            .read()
+            .expect("hub lock")
+            .as_ref()
+            .map(|(_, h)| Arc::clone(h))
+            .ok_or(SyncError::NoHub)?;
+        let Some(scope) = self.media_scope(account)? else {
+            return Ok(false);
+        };
+        let Some(row) = self
+            .repo
+            .list_media(&scope)?
+            .into_iter()
+            .find(|m| m.path == path && m.deleted.is_none())
+        else {
+            return Ok(false);
+        };
+        self.fetch_row(hub.as_ref(), &row)?;
+        Ok(true)
+    }
+
+    fn fetch_row(&self, hub: &dyn HubPort, row: &MediaRow) -> Result<(), SyncError> {
+        let bytes = hub.media_get(i64::from(row.media_id))?;
+        if sha256(&bytes) != row.hash {
+            return Err(SyncError::MediaHash(row.path.clone()));
+        }
+        let owner = self.scope_owner(row.scope_id)?;
+        self.write_media_file(&row.path, &bytes, &owner)
+    }
+
+    /// On a replica: every live file the manifest lists that isn't here
+    /// with the right size ("keep all media"). Returns how many it fetched.
+    pub fn fetch_all_media(&self, hub: &dyn HubPort) -> Result<usize, SyncError> {
+        let port = self.media_port()?;
+        let mut fetched = 0;
+        for scope in self.repo.list_scope_ids()? {
+            let Ok(scope) = Id::try_from(scope) else { continue };
+            let owner = self.scope_owner(scope)?;
+            for row in self.repo.list_media(&scope)? {
+                if row.deleted.is_some() {
+                    continue;
+                }
+                let have = port
+                    .get(std::path::Path::new(&row.path), &owner)
+                    .ok()
+                    .and_then(|s| s.into_iter().next())
+                    .is_some_and(|s| !s.is_folder() && s.size_bytes() == row.size);
+                if !have {
+                    self.fetch_row(hub, &row)?;
+                    fetched += 1;
+                }
+            }
+        }
+        Ok(fetched)
+    }
+
+    /// Manifest rows among these rows as they are now (`None`: not here yet).
+    fn media_rows(
+        &self,
+        rows: impl Iterator<Item = (SyncTable, Id)>,
+    ) -> Result<Vec<(Id, Option<MediaRow>)>, SyncError> {
+        let mut out = Vec::new();
+        for (table, id) in rows {
+            if table == SyncTable::MediaFile {
+                out.push((id, self.repo.get_media(&id)?));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Make the files follow manifest changes that arrived by sync: a moved
+    /// file moves, a deleted one goes, and bytes whose hash changed go too,
+    /// to be fetched (or sent) again. Best effort: a file that isn't here
+    /// needs nothing.
+    fn follow_media(&self, before: Vec<(Id, Option<MediaRow>)>) {
+        let Some(port) = self.media.as_ref() else {
+            return;
+        };
+        for (id, old) in before {
+            let Ok(Some(new)) = self.repo.get_media(&id) else {
+                continue;
+            };
+            let Some(old) = old else { continue };
+            let Ok(owner) = self.scope_owner(new.scope_id) else {
+                continue;
+            };
+            let (from, to) = (std::path::Path::new(&old.path), std::path::Path::new(&new.path));
+            let here = |p: &std::path::Path| port.exists(p, &owner).unwrap_or(false);
+            if new.deleted.is_some() && old.deleted.is_none() {
+                if here(from) {
+                    let _ = port.delete(from, &owner);
+                }
+                continue;
+            }
+            if old.path != new.path && here(from) && !here(to) {
+                if let Some(parent) = to.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    let _ = port.make_folder(parent, &owner);
+                }
+                let _ = port.rename(from, to, &owner);
+            }
+            if old.hash != new.hash && here(to) {
+                let _ = port.delete(to, &owner);
+            }
+        }
+    }
+
+    /// Whether any manifest change waits to be pushed.
+    fn pending_media(&self) -> Result<bool, SyncError> {
+        Ok(self
+            .parts()
+            .revisions
+            .list_pending()?
+            .iter()
+            .any(|r| r.table == SyncTable::MediaFile.as_str()))
+    }
+
+    /// On a replica: give the hub the bytes it lacks that this replica has,
+    /// matching the manifest. Returns how many it sent.
+    pub fn send_media(&self, hub: &dyn HubPort) -> Result<usize, SyncError> {
+        if self.media.is_none() {
+            return Ok(0);
+        }
+        let port = self.media_port()?;
+        let mut sent = 0;
+        for media_id in hub.media_missing()? {
+            let Some(row) = Id::try_from(media_id)
+                .ok()
+                .map(|id| self.repo.get_media(&id))
+                .transpose()?
+                .flatten()
+            else {
+                continue;
+            };
+            let owner = self.scope_owner(row.scope_id)?;
+            let Some(file) = port
+                .download(std::path::Path::new(&row.path), &owner)
+                .map_err(|e| SyncError::Media(e.to_string()))?
+            else {
+                continue;
+            };
+            if sha256(&file.bytes) != row.hash {
+                continue; // changed here since; the next push carries it
+            }
+            hub.media_put(media_id, &file.bytes)?;
+            sent += 1;
+        }
+        Ok(sent)
     }
 
     // ----- Conflicts -----
@@ -1156,4 +1935,37 @@ fn merge_body(
     }
     let text = |v: &Option<Value>| v.as_ref().and_then(Value::as_str).unwrap_or("").to_string();
     merge3(&text(base), &text(ours), &text(theirs)).map(Value::from)
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(bytes))
+}
+
+/// The rest of `path` when it is `prefix` or lies under the folder `prefix`.
+fn under<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
+    let prefix = prefix.trim_end_matches('/');
+    if path == prefix {
+        Some("")
+    } else {
+        path.strip_prefix(prefix).filter(|rest| rest.starts_with('/'))
+    }
+}
+
+/// Whether no sync has run yet since the server started.
+fn status_is_new(status: &Mutex<SyncStatus>) -> bool {
+    status.lock().expect("status lock").last_run.is_none()
+}
+
+#[cfg(test)]
+mod media_tests {
+    use super::under;
+
+    #[test]
+    fn under_matches_the_file_and_the_folder() {
+        assert_eq!(under("a/b.png", "a/b.png"), Some(""));
+        assert_eq!(under("a/b.png", "a"), Some("/b.png"));
+        assert_eq!(under("a/b.png", "a/"), Some("/b.png"));
+        assert_eq!(under("ab/c.png", "a"), None);
+    }
 }

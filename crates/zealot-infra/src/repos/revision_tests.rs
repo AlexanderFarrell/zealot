@@ -69,7 +69,7 @@ const NOT_EDITS: [&str; 6] = [
 ];
 
 /// Each table holding synced content, and the synced row that owns its rows.
-const OWNED: [(&str, &str, &str); 12] = [
+const OWNED: [(&str, &str, &str); 13] = [
     ("item", "item", "item_id"),
     ("comment", "comment", "comment_id"),
     ("time_block", "time_block", "block_id"),
@@ -82,6 +82,7 @@ const OWNED: [(&str, &str, &str); 12] = [
     ("attribute_list_value", "item", "item_id"),
     ("item_item_type_link", "item", "item_id"),
     ("item_type_attribute_kind_link", "item_type", "item_type_id"),
+    ("media_file", "media_file", "media_id"),
 ];
 
 pub(super) fn id(raw: i64) -> Id {
@@ -332,6 +333,7 @@ pub(super) fn update(item_id: Id) -> UpdateItemDto {
 }
 
 async fn guard_every_write(engine: Engine, repos: ZealotRepos) {
+    let media_repos = repos.clone();
     let svc = services(repos, Arc::new(RecordingEvents::default()));
     let me = account();
     let mut guard = Guard::new(engine.clone());
@@ -642,6 +644,29 @@ async fn guard_every_write(engine: Engine, repos: ZealotRepos) {
         .unwrap();
     guard.check("re-create deleted attribute kind");
 
+    // Media: the manifest (Z-E17-007), on real files.
+    let media_root = std::env::temp_dir().join(format!("zealot-guard-media-{}", rand_suffix()));
+    let mut config = zealot_app::config::ZealotConfig::load_from_env();
+    config.media_path = media_root.to_string_lossy().into_owned();
+    let msvc = ZealotServices::new(
+        ZealotPorts {
+            media: Arc::new(crate::ports::media::filesystem::MediaFilesystemPort::new(&config)),
+            password: Arc::new(BcryptPasswordPort::new()),
+            events: Arc::new(RecordingEvents::default()),
+            rule_runner: Arc::new(NoopRuleRunner),
+        },
+        media_repos,
+    );
+    msvc.media.upload("docs", "a.txt", b"one".to_vec(), &me).unwrap();
+    guard.check("upload media");
+    msvc.media.upload("docs", "a.txt", b"two".to_vec(), &me).unwrap();
+    guard.check("replace media");
+    msvc.media.rename("docs/a.txt", "b.txt", &me).unwrap();
+    guard.check("rename media");
+    msvc.media.delete("docs/b.txt", &me).unwrap();
+    guard.check("delete media");
+    let _ = std::fs::remove_dir_all(&media_root);
+
     // Finally an item.
     svc.item.delete_item(&b, &me).unwrap();
     guard.check("delete item");
@@ -887,6 +912,13 @@ async fn failed_write_rolls_back(engine: Engine, repos: ZealotRepos) {
 }
 
 pub(super) async fn sqlite() -> (Engine, ZealotRepos) {
+    let (engine, repos) = sqlite_empty().await;
+    engine.exec(ACCOUNT);
+    (engine, repos)
+}
+
+/// A migrated database with no user and no scope: a new install.
+pub(super) async fn sqlite_empty() -> (Engine, ZealotRepos) {
     // Several connections, so a query that skipped the change set's
     // connection would wait on its write lock and fail the test.
     let path = std::env::temp_dir().join(format!(
@@ -906,7 +938,6 @@ pub(super) async fn sqlite() -> (Engine, ZealotRepos) {
         .await
         .unwrap();
     sqlx::migrate!("migrations/sqlite").run(&pool).await.unwrap();
-    sqlx::query(ACCOUNT).execute(&pool).await.unwrap();
     (Engine::Sqlite(pool.clone()), get_sqlite_repos(pool))
 }
 

@@ -36,6 +36,7 @@ pub fn primary_key(table: SyncTable) -> &'static str {
         SyncTable::ItemType => "type_id",
         SyncTable::AttributeKind => "kind_id",
         SyncTable::Rule => "rule_id",
+        SyncTable::MediaFile => "media_id",
     }
 }
 
@@ -175,6 +176,23 @@ pub fn write_order(fields: &[(String, Option<Value>)]) -> Vec<(String, Option<Va
         }
     }
     first.into_iter().chain(middle).chain(last).collect()
+}
+
+/// Synced columns holding a moment. SQLite stores Unix seconds, Postgres a
+/// `timestamptz`; on the wire and in revisions both are Unix seconds, so a
+/// hub and a replica on different engines agree.
+pub const EPOCH_COLUMNS: [(SyncTable, &str); 2] = [
+    (SyncTable::Comment, "time"),
+    (SyncTable::StatisticEntry, "occurred_at"),
+];
+
+/// Unix seconds as the RFC 3339 text Postgres reads into a `timestamptz`.
+/// Anything else (already text, null) passes through.
+pub fn epoch_to_timestamp(value: Value) -> Value {
+    match value.as_i64().and_then(|s| chrono::DateTime::from_timestamp(s, 0)) {
+        Some(at) => Value::from(at.to_rfc3339()),
+        None => value,
+    }
 }
 
 /// A stored attribute value (`{"text": .., "int": ..}`) as the value columns

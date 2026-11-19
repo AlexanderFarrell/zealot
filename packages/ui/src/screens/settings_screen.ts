@@ -1,4 +1,4 @@
-import { BaseElementEmpty, getNavigator, type SettingsSection } from '@websoil/engine';
+import { BaseElementEmpty, getNavigator, getSettingsSections, type SettingsSection } from '@websoil/engine';
 import { AttrKindSettingsScreen } from './attr_kind_settings_screen';
 import { TypeSettingsScreen } from './type_settings_screen';
 import { PlannerSettingsScreen } from './planner_settings_screen';
@@ -35,6 +35,7 @@ export class SettingsScreen extends BaseElementEmpty {
             { key: 'history', label: 'History' },
             { key: 'conflicts', label: 'Conflicts' },
             { key: 'devices', label: 'Devices' },
+            ...getSettingsSections().map(({ key, label }) => ({ key, label })),
             { key: 'user', label: 'User' },
         ];
 
@@ -52,7 +53,10 @@ export class SettingsScreen extends BaseElementEmpty {
 
         const body = document.createElement('div');
         body.className = 'settings-screen-body';
-        if (this.section === 'attributes') {
+        const extension = getSettingsSections().find((e) => e.key === this.section);
+        if (extension) {
+            body.appendChild(extension.create());
+        } else if (this.section === 'attributes') {
             body.appendChild(new AttrKindSettingsScreen());
         } else if (this.section === 'types') {
             body.appendChild(new TypeSettingsScreen());
@@ -84,7 +88,10 @@ export class SettingsScreen extends BaseElementEmpty {
     }
 
     private isSettingsSection(section: string): section is SettingsSection {
-        return ['attributes', 'types', 'planner', 'wiki', 'data', 'history', 'conflicts', 'devices', 'user'].includes(section);
+        return (
+            ['attributes', 'types', 'planner', 'wiki', 'data', 'history', 'conflicts', 'devices', 'user'].includes(section) ||
+            getSettingsSections().some((e) => e.key === section)
+        );
     }
 }
 

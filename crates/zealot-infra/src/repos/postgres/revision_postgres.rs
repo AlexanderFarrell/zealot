@@ -14,6 +14,7 @@ use crate::{
     db::PgDb,
     repos::{
         revision_common::{
+            EPOCH_COLUMNS, epoch_to_timestamp,
             FieldTarget, Rows, field_target, item_history_condition, json_text, parse_json,
             primary_key, same_value, scope_expr, strip_nulls, to_id, value_columns, write_order,
         },
@@ -79,7 +80,16 @@ fn to_revision(row: RevisionRow) -> Result<Revision, RepoError> {
 }
 
 /// SQLite JSON for one value row of `attribute` or `attribute_list_value`.
-const VALUE_JSON: &str = "jsonb_build_object('text', value_text, 'num', value_num, 'int', value_int, 'date', value_date, 'item', value_item_id)::text";
+/// [`value_columns`] with the date as Postgres reads it.
+fn pg_value_columns(value: &Value) -> serde_json::Map<String, Value> {
+    let mut columns = value_columns(value);
+    if let Some(date) = columns.remove("value_date") {
+        columns.insert("value_date".into(), epoch_to_timestamp(date));
+    }
+    columns
+}
+
+const VALUE_JSON: &str = "jsonb_build_object('text', value_text, 'num', value_num, 'int', value_int, 'date', extract(epoch from value_date)::bigint, 'item', value_item_id)::text";
 
 impl RevisionPostgresRepo {
     /// The scope's next hub number (on the hub).
@@ -96,8 +106,14 @@ impl RevisionPostgresRepo {
         ids: &[i64],
         rows: &mut Rows,
     ) -> Result<(), RepoError> {
+        // Moments as Unix seconds, the way SQLite stores them.
+        let epochs: String = EPOCH_COLUMNS
+            .iter()
+            .filter(|(t, _)| *t == table)
+            .map(|(_, c)| format!(" || jsonb_build_object('{c}', extract(epoch from t.\"{c}\")::bigint)"))
+            .collect();
         let sql = format!(
-            "SELECT t.{pk}, {scope}, to_jsonb(t)::text FROM {table} t WHERE t.{pk} = ANY($1)",
+            "SELECT t.{pk}, {scope}, (to_jsonb(t){epochs})::text FROM {table} t WHERE t.{pk} = ANY($1)",
             pk = primary_key(table),
             scope = scope_expr(table),
             table = table.as_str(),
@@ -619,15 +635,17 @@ impl RevisionRepo for RevisionPostgresRepo {
     ) -> Result<(), RepoError> {
         let id = i64::from(*row_id);
         let rest = block(async {
-            let columns: Vec<(String, bool, bool)> = sqlx::query_as(
-                "SELECT column_name::text, is_nullable = 'NO', column_default IS NOT NULL
+            let columns: Vec<(String, bool, bool, bool)> = sqlx::query_as(
+                "SELECT column_name::text, is_nullable = 'NO', column_default IS NOT NULL,
+                        data_type LIKE 'timestamp%'
                  FROM information_schema.columns
                  WHERE table_schema = current_schema() AND table_name = $1",
             )
             .bind(table.as_str())
             .fetch_all(&self.pool)
             .await?;
-            let has = |name: &str| columns.iter().any(|(c, _, _)| c == name);
+            let has = |name: &str| columns.iter().any(|(c, _, _, _)| c == name);
+            let moment = |name: &str| columns.iter().any(|(c, _, _, ts)| c == name && *ts);
             let mut record = serde_json::Map::new();
             record.insert(primary_key(table).into(), Value::from(id));
             if has("scope_id") {
@@ -642,18 +660,22 @@ impl RevisionRepo for RevisionPostgresRepo {
                 .await?;
                 record.insert("account_id".into(), Value::from(owner));
             }
-            for (name, not_null, has_default) in &columns {
-                if *not_null && !has_default && name.ends_with("_at") && !record.contains_key(name) {
-                    record.insert(name.clone(), Value::from(chrono::Utc::now().timestamp()));
-                }
-            }
             let mut rest = Vec::new();
             for (field, value) in fields {
                 match field_target(table, field) {
                     Ok(FieldTarget::Column(column)) if has(column) => {
-                        record.insert(column.to_string(), value.clone().unwrap_or(Value::Null));
+                        let v = value.clone().unwrap_or(Value::Null);
+                        let v = if moment(column) { epoch_to_timestamp(v) } else { v };
+                        record.insert(column.to_string(), v);
                     }
                     _ => rest.push((field.clone(), value.clone())),
+                }
+            }
+            // Timestamps the row needs but sync doesn't carry.
+            for (name, not_null, has_default, ts) in &columns {
+                if *not_null && !has_default && name.ends_with("_at") && !record.contains_key(name) {
+                    let now = Value::from(chrono::Utc::now().timestamp());
+                    record.insert(name.clone(), if *ts { epoch_to_timestamp(now) } else { now });
                 }
             }
             let cols = record
@@ -689,7 +711,11 @@ impl RevisionRepo for RevisionPostgresRepo {
                 match field_target(table, &field)? {
                     FieldTarget::Column(column) => {
                         let mut record = serde_json::Map::new();
-                        record.insert(column.to_string(), value.clone().unwrap_or(Value::Null));
+                        let mut v = value.clone().unwrap_or(Value::Null);
+                        if EPOCH_COLUMNS.contains(&(table, column)) {
+                            v = epoch_to_timestamp(v);
+                        }
+                        record.insert(column.to_string(), v);
                         sqlx::query(&format!(
                             "UPDATE {t} t SET \"{column}\" = r.\"{column}\"
                              FROM jsonb_populate_record(NULL::{t}, $1::jsonb) r
@@ -769,7 +795,7 @@ impl RevisionRepo for RevisionPostgresRepo {
                                     .bind(row_id)
                                     .bind(key)
                                     .bind(ordinal as i32)
-                                    .bind(Value::Object(value_columns(v)).to_string())
+                                    .bind(Value::Object(pg_value_columns(v)).to_string())
                                     .execute(&self.pool)
                                     .await?;
                                 }
@@ -782,7 +808,7 @@ impl RevisionRepo for RevisionPostgresRepo {
                                 )
                                 .bind(row_id)
                                 .bind(key)
-                                .bind(Value::Object(value_columns(v)).to_string())
+                                .bind(Value::Object(pg_value_columns(v)).to_string())
                                 .execute(&self.pool)
                                 .await?;
                             }
