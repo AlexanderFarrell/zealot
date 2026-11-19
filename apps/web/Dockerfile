@@ -7,7 +7,7 @@ COPY . .
 RUN npm ci
 RUN npm run build -w @zealot/web
 
-FROM nginx:1.27-alpine AS runtime
+FROM nginx:1.30.7-alpine AS runtime
 
 # The official nginx entrypoint renders templates here using the container
 # environment, so deployments can select their API without rebuilding the UI.
