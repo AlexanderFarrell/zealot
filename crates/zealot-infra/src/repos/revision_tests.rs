@@ -809,9 +809,16 @@ async fn editing_sessions(engine: Engine, repos: ZealotRepos) {
         .unwrap();
     assert_eq!(last_update, revisions[0].edited_at);
 
-    // Typing back to where the session started leaves no revision.
+    // Typing back to where the session started leaves no change. This
+    // database is a hub, and a replica may already have pulled the open
+    // revision, so it stays, holding the original value under a new hub
+    // number; history leaves it out.
+    let numbered = content_revisions(&repos, journal)[0].hub_seq.unwrap();
     save(&svc, journal, "Journal body");
-    assert!(content_revisions(&repos, journal).is_empty());
+    let revisions = content_revisions(&repos, journal);
+    assert_eq!(revisions.len(), 1);
+    assert_eq!(revisions[0].before, revisions[0].after);
+    assert!(revisions[0].hub_seq.unwrap() > numbered);
 
     // The editor closing the item ends the session.
     save(&svc, journal, "a");

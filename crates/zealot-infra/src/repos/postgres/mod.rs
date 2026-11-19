@@ -34,6 +34,7 @@ pub mod rule_postgres;
 pub mod scope_postgres;
 pub mod session_postgres;
 pub mod statistic_postgres;
+pub mod sync_postgres;
 pub mod time_block_postgres;
 
 pub fn get_postgres_repos(db: sqlx::PgPool) -> ZealotRepos {
@@ -55,6 +56,7 @@ pub fn get_postgres_repos(db: sqlx::PgPool) -> ZealotRepos {
         rule: Arc::new(RulePostgresRepo::new(db.clone())),
         scope: Arc::new(ScopePostgresRepo::new(db.clone())),
         session: Arc::new(SessionPostgresRepo::new(db.clone())),
+        sync: Arc::new(sync_postgres::SyncPostgresRepo::new(db.clone())),
         statistic: Arc::new(StatisticPostgresRepo::new(db.clone())),
         time_block: Arc::new(TimeBlockPostgresRepo::new(db.clone())),
     }

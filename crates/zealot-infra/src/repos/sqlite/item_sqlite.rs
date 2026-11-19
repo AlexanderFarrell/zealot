@@ -362,8 +362,8 @@ impl ItemRepo for ItemSqliteRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 let row = sqlx::query_as::<_, ItemRow>(
-                    "INSERT INTO item (title, content, account_id, scope_id)
-                     VALUES (?1, ?2, ?3, (SELECT scope_id FROM scope_member WHERE account_id = ?3 AND role IN ('owner', 'editor') ORDER BY role = 'owner' DESC, scope_id LIMIT 1))
+                    "INSERT INTO item (item_id, title, content, account_id, scope_id)
+                     VALUES ((SELECT next_id FROM id_counter WHERE end_id IS NULL OR next_id < end_id), ?1, ?2, ?3, (SELECT scope_id FROM scope_member WHERE account_id = ?3 AND role IN ('owner', 'editor') ORDER BY role = 'owner' DESC, scope_id LIMIT 1))
                      RETURNING item_id, title, content, created_at, updated_at",
                 )
                 .bind(&title)

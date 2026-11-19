@@ -14,6 +14,7 @@ mod planner;
 mod repeat;
 mod rule;
 mod statistic;
+mod sync;
 mod time_block;
 mod view;
 
@@ -61,6 +62,7 @@ fn build_router(state: AppState) -> Router {
         .nest("/comment", comment::routes(state.clone()))
         .nest("/analysis", analysis::routes(state.clone()))
         .nest("/history", history::routes(state.clone()))
+        .nest("/sync", sync::routes(state.clone()))
         .nest("/item", item::routes(state.clone()))
         .nest("/item_type", item_type::routes(state.clone()))
         .nest("/attribute", attribute::routes(state.clone()))

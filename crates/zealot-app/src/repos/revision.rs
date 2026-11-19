@@ -105,6 +105,11 @@ pub struct Revision {
     pub edited_at: i64,
     pub state: String,
     pub session_open: bool,
+    /// The hub sequence of the scope when the edit was made.
+    pub base_seq: Option<i64>,
+    /// The hub's number for this revision once accepted; on the hub, set as
+    /// soon as it's recorded.
+    pub hub_seq: Option<i64>,
 }
 
 /// Fields never folded into an open revision: a create or a delete is its
@@ -126,9 +131,14 @@ pub trait RevisionRepo: Debug + Send + Sync {
         row_ids: &[Id],
     ) -> Result<std::collections::HashMap<Id, RowSnapshot>, RepoError>;
 
-    /// Store the drafts as one change set. A draft folds into the field's
-    /// newest revision when that revision is still open, pending, by the same
-    /// user, device and rule, and was saved less than `session_idle_ms` ago.
+    /// Store the drafts as one change set. On the hub they are accepted at
+    /// once and numbered in their scope's sequence; on a replica they wait,
+    /// pending, to be pushed. Each records the scope's sequence as its base.
+    /// A draft folds into the field's
+    /// newest revision when that revision is still open, not yet sent (on the
+    /// hub: accepted; it takes a new number, so replicas pull it again), by
+    /// the same user, device and rule, and was saved less than
+    /// `session_idle_ms` ago.
     /// Then the user's other open revisions close: those on rows this change
     /// set didn't touch, and those idle for `session_idle_ms` or more.
     fn record(
@@ -168,6 +178,15 @@ pub trait RevisionRepo: Debug + Send + Sync {
     /// Every revision of these rows, oldest first: what rollback needs to see
     /// whether someone else changed a field later.
     fn list_for_rows(&self, rows: &[(SyncTable, Id)]) -> Result<Vec<Revision>, RepoError>;
+
+    /// Accepted revisions in the scope numbered after `after_seq`, in hub
+    /// order, at most `limit`: what a replica pulls.
+    fn list_accepted_after(
+        &self,
+        scope_id: &Id,
+        after_seq: i64,
+        limit: i64,
+    ) -> Result<Vec<Revision>, RepoError>;
 
     /// Write fields back onto a row exactly as revisions store them: a column,
     /// `types`, `kinds`, `attr:<key>` or `deleted`. `None` empties the field.

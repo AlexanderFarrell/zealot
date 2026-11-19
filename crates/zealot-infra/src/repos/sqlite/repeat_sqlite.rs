@@ -351,8 +351,8 @@ impl RepeatRepo for RepeatSqliteRepo {
                     }
                     (None, false) => Some(
                         sqlx::query_scalar(
-                            "INSERT INTO repeat_entry (item_id, date, status, comment)
-                             VALUES (?, ?, ?, ?) RETURNING repeat_id",
+                            "INSERT INTO repeat_entry (repeat_id, item_id, date, status, comment)
+                             VALUES ((SELECT next_id FROM id_counter WHERE end_id IS NULL OR next_id < end_id), ?, ?, ?, ?) RETURNING repeat_id",
                         )
                         .bind(item_id_val)
                         .bind(&date_str)

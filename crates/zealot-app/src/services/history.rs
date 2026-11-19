@@ -189,6 +189,11 @@ impl HistoryService {
         let names = self.usernames(revisions.iter().filter_map(|r| r.account_id))?;
         let mut entries: Vec<HistoryEntry> = Vec::new();
         for r in revisions {
+            // A session typed back to where it started (kept on the hub so
+            // replicas pull the value back) changed nothing.
+            if r.before == r.after {
+                continue;
+            }
             let change = HistoryChange {
                 revision_id: r.revision_id,
                 table: r.table.clone(),

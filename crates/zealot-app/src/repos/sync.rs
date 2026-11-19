@@ -1,0 +1,154 @@
+//! The ID counter and ID leases (Sync v2, Design §1).
+//!
+//! Every synced table takes its IDs from one counter, so an ID names the same
+//! row on every copy. The hub's counter is unbounded and hands out leases;
+//! a replica's counter runs inside the lease it holds. The database enforces
+//! this on every insert (migration 0031); this repo reads and moves the
+//! counter.
+
+use std::fmt::Debug;
+
+use zealot_domain::common::id::Id;
+
+use crate::repos::common::RepoError;
+
+/// IDs in one lease: months of use for one device.
+pub const LEASE_SIZE: i64 = 10_000;
+
+/// How far a promoted replica's counter jumps past the highest ID it holds,
+/// to clear the leases the lost hub gave out that it never heard of.
+pub const PROMOTION_JUMP: i64 = 10_000_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeRole {
+    /// Owns the counter and issues leases. A standalone install is a hub.
+    Hub,
+    /// Takes IDs from leases the hub issued.
+    Replica,
+}
+
+impl NodeRole {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            NodeRole::Hub => "hub",
+            NodeRole::Replica => "replica",
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Self, RepoError> {
+        match text {
+            "hub" => Ok(NodeRole::Hub),
+            "replica" => Ok(NodeRole::Replica),
+            other => Err(RepoError::DatabaseError {
+                err: format!("unknown id_counter role {other:?}"),
+            }),
+        }
+    }
+}
+
+/// Where this database's next ID comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdCounter {
+    pub role: NodeRole,
+    /// The next ID an insert takes.
+    pub next_id: i64,
+    /// The end of the active lease (exclusive); `None` on the hub.
+    pub end_id: Option<i64>,
+    /// IDs waiting in queued leases (replica only).
+    pub queued: i64,
+}
+
+impl IdCounter {
+    /// IDs left before inserts stop; `None` on the hub, which never runs out.
+    pub fn remaining(&self) -> Option<i64> {
+        self.end_id
+            .map(|end| (end - self.next_id).max(0) + self.queued)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaseState {
+    /// On the hub: given to a device.
+    Issued,
+    /// On a replica: received, waiting for the active lease to run out.
+    Queued,
+    /// On a replica: the lease inserts take IDs from now.
+    Active,
+    /// On a replica: run out, or left behind by a promotion.
+    Used,
+}
+
+impl LeaseState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            LeaseState::Issued => "issued",
+            LeaseState::Queued => "queued",
+            LeaseState::Active => "active",
+            LeaseState::Used => "used",
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Self, RepoError> {
+        match text {
+            "issued" => Ok(LeaseState::Issued),
+            "queued" => Ok(LeaseState::Queued),
+            "active" => Ok(LeaseState::Active),
+            "used" => Ok(LeaseState::Used),
+            other => Err(RepoError::DatabaseError {
+                err: format!("unknown id_lease state {other:?}"),
+            }),
+        }
+    }
+}
+
+/// A block of IDs, from `start_id` up to, not including, `end_id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdLease {
+    pub lease_id: i64,
+    pub start_id: i64,
+    pub end_id: i64,
+    /// On the hub, the user and device it went to.
+    pub account_id: Option<Id>,
+    pub device: Option<String>,
+    pub state: LeaseState,
+    /// Seconds since the Unix epoch.
+    pub issued_at: i64,
+}
+
+/// A system type or kind: same name on every install, maybe not the same ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemRow {
+    pub id: i64,
+    pub name: String,
+}
+
+pub trait SyncRepo: Debug + Send + Sync {
+    fn id_counter(&self) -> Result<IdCounter, RepoError>;
+
+    /// On the hub: take `size` IDs off the counter for this user's device.
+    /// Concurrent calls never overlap. A replica can't issue leases.
+    fn issue_lease(&self, account_id: &Id, device: &str, size: i64) -> Result<IdLease, RepoError>;
+
+    /// On a replica: keep a lease the hub issued. It becomes active at once
+    /// when the replica has no IDs left, otherwise when the active one runs
+    /// out.
+    fn install_lease(&self, start_id: i64, end_id: i64) -> Result<(), RepoError>;
+
+    /// Make this database a replica with no IDs of its own until its first
+    /// lease arrives. Used when a device bootstraps from a hub.
+    fn make_replica(&self) -> Result<(), RepoError>;
+
+    /// Make this database the hub: the counter starts `jump` past the highest
+    /// ID in any synced table, and the leases it held are used. Returns the
+    /// new counter.
+    fn promote(&self, jump: i64) -> Result<i64, RepoError>;
+
+    /// Every lease, oldest first.
+    fn list_leases(&self) -> Result<Vec<IdLease>, RepoError>;
+
+    /// The system item types (no scope), by ID and name.
+    fn system_types(&self) -> Result<Vec<SystemRow>, RepoError>;
+
+    /// The system attribute kinds (no scope), by ID and key.
+    fn system_kinds(&self) -> Result<Vec<SystemRow>, RepoError>;
+}

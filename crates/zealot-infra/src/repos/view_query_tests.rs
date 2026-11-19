@@ -26,7 +26,7 @@ use zealot_domain::{
 /// 4 (Working, no Date or Week, stale, LLM), 5 (To Do, LLM); 6 a Working Book.
 const SEED: &[&str] = &[
     "INSERT INTO account (account_id, username, email, password) VALUES (1, 'u', 'u@example.com', 'x')",
-    "INSERT INTO item_type (name, description, account_id) VALUES ('Ticket', 't', 1)",
+    "INSERT INTO item_type (type_id, name, description, account_id) VALUES (9001, 'Ticket', 't', 1)",
     "INSERT INTO item (item_id, title, content, account_id) VALUES
         (1, 'October 2026', '[[Ticket A]] [[Some Book]]', 1), (2, 'Ticket A', '', 1),
         (3, 'Ticket B', '', 1), (4, 'Ticket C', '', 1), (5, 'Ticket D', '', 1), (6, 'Some Book', '', 1)",

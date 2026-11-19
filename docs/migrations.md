@@ -80,6 +80,20 @@ select 1;
 
 5. Commit the files. The next server start will apply them.
 
+## IDs in synced tables
+
+Since migration 0031 (Sync v2), the synced tables (`item`, `comment`, `time_block`, `statistic_entry`, `repeat_entry`, `item_type`, `attribute_kind`, `rule`) take every new ID from one counter, `id_counter`, so an ID names the same row on the hub and every replica. A replica's counter runs inside an ID lease from its hub.
+
+- **Postgres:** each of those IDs defaults to `zealot_next_id()`. Leave the ID out and it comes from the counter.
+- **SQLite:** has no such default, so an insert that leaves the ID out is refused (`<table>.<id> must be taken from id_counter`). Take it explicitly:
+
+```sql
+INSERT INTO item_type (type_id, name, description)
+VALUES ((SELECT next_id FROM id_counter WHERE end_id IS NULL OR next_id < end_id), 'Example', '');
+```
+
+A trigger then moves the counter past the new ID. The subquery is read once per statement, so a multi-row `INSERT … SELECT` must add a row offset (`… + i`) or insert one row at a time. Tables added later that sync (`media_file`, `notification`) join the counter the same way: a default on Postgres, the guard and counter triggers on SQLite.
+
 ## SQLite-specific notes
 
 - **Foreign keys** are enabled at the connection level (`foreign_keys = ON`), not in migrations, because SQLite pragmas cannot run inside a transaction.

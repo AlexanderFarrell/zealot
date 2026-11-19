@@ -25,8 +25,8 @@ use crate::repos::{
 /// Zealot(1) > Epic(2) > Z001(3), Z002(4), Z003(9); Z010(5) has parents 1 and 2;
 /// ZS001(6) is under Spindle(7); Book(8) is unparented; 1 is also a child of 3 (a cycle).
 const SEED: &[&str] = &[
-    "INSERT INTO item_type (name, description, account_id) VALUES ('Ticket', 't', 1), ('Epic', 'e', 1), ('Project', 'p', 1), ('Book', 'b', 1)",
-    "INSERT INTO attribute_kind (account_id, key, description, base_type, is_system, config) VALUES (1, 'TicketID', '', 'text', false, '{}')",
+    "INSERT INTO item_type (type_id, name, description, account_id) VALUES (9001, 'Ticket', 't', 1), (9002, 'Epic', 'e', 1), (9003, 'Project', 'p', 1), (9004, 'Book', 'b', 1)",
+    "INSERT INTO attribute_kind (kind_id, account_id, key, description, base_type, is_system, config) VALUES (9101, 1, 'TicketID', '', 'text', false, '{}')",
     "INSERT INTO item (item_id, title, content, account_id) VALUES
         (1, 'Zealot', '', 1), (2, 'Z-E1 Epic', '', 1), (3, 'Alpha', '', 1), (4, 'Bravo', '', 1),
         (5, 'Charlie', '', 1), (6, 'Delta', '', 1), (7, 'Spindle', '', 1), (8, 'Some Book', '', 1),

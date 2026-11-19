@@ -142,8 +142,8 @@ impl CommentRepo for CommentSqliteRepo {
                 }
 
                 let row = sqlx::query_as::<_, CommentRow>(
-                    "INSERT INTO comment (item_id, time, content)
-                     VALUES (?, ?, ?)
+                    "INSERT INTO comment (comment_id, item_id, time, content)
+                     VALUES ((SELECT next_id FROM id_counter WHERE end_id IS NULL OR next_id < end_id), ?, ?, ?)
                      RETURNING comment_id, item_id, time, content",
                 )
                 .bind(item_id_val)

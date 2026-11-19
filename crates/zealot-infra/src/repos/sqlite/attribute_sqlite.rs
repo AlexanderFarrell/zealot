@@ -409,8 +409,8 @@ impl AttributeRepo for AttributeSqliteRepo {
                     return row_to_attribute_kind(row).map(Some);
                 }
                 sqlx::query_as::<_, AttributeKindRow>(
-                    "INSERT INTO attribute_kind (account_id, key, description, base_type, config, is_system, scope_id)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 0, (SELECT scope_id FROM scope_member WHERE account_id = ?1 AND role IN ('owner', 'editor') ORDER BY role = 'owner' DESC, scope_id LIMIT 1))
+                    "INSERT INTO attribute_kind (kind_id, account_id, key, description, base_type, config, is_system, scope_id)
+                     VALUES ((SELECT next_id FROM id_counter WHERE end_id IS NULL OR next_id < end_id), ?1, ?2, ?3, ?4, ?5, 0, (SELECT scope_id FROM scope_member WHERE account_id = ?1 AND role IN ('owner', 'editor') ORDER BY role = 'owner' DESC, scope_id LIMIT 1))
                      RETURNING kind_id, account_id, key, description, base_type, config, is_system",
                 )
                 .bind(account_id_val)
