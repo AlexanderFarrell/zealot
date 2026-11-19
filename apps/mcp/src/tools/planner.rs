@@ -463,7 +463,7 @@ impl ZealotServer {
         Ok(output::json_result(&comment))
     }
 
-    #[rmcp::tool(description = "Delete a comment. This is permanent.")]
+    #[rmcp::tool(description = "Delete a comment. The delete is soft: `item_history` on its item and `restore_revision` bring it back.")]
     pub async fn delete_comment(
         &self,
         Parameters(p): Parameters<CommentIdParam>,

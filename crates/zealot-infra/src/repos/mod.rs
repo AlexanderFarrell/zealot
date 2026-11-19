@@ -48,6 +48,8 @@ mod scope_tests;
 #[cfg(test)]
 mod revision_tests;
 #[cfg(test)]
+mod history_tests;
+#[cfg(test)]
 mod type_count_tests;
 #[cfg(test)]
 mod view_query_tests;

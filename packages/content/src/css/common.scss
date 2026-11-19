@@ -1830,3 +1830,105 @@ desktop-dock-host {
     display: none;
   }
 }
+
+// ─── History (Z-E17-003) ────────────────────────────────────────────────────
+
+.history-modal-window {
+  max-width: 760px;
+  width: 92%;
+  max-height: 85vh;
+  overflow-y: auto;
+}
+
+.history-entry {
+  border-top: 1px solid var(--bg-4);
+  padding: 0.5rem 0;
+}
+
+.history-entry-head {
+  display: flex;
+  gap: 0.5rem;
+  align-items: baseline;
+  margin-bottom: 0.25rem;
+}
+
+.history-change {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  align-items: center;
+  padding: 0.15rem 0 0.15rem 0.75rem;
+}
+
+.history-change-field {
+  font-weight: 600;
+  min-width: 6rem;
+}
+
+.history-change-values {
+  flex: 1 1 16rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+
+  del {
+    color: var(--fg-1);
+  }
+
+  ins {
+    text-decoration: none;
+  }
+}
+
+.history-change-actions {
+  display: flex;
+  gap: 0.25rem;
+  margin-left: auto;
+
+  button {
+    width: auto;
+    font-size: 0.8rem;
+  }
+}
+
+.history-rollback-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: flex-end;
+  margin: 1rem 0;
+
+  label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  button {
+    width: auto;
+  }
+}
+
+.history-rollback-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.5rem 0 1rem;
+
+  th, td {
+    text-align: left;
+    padding: 0.3rem 0.5rem;
+    border-bottom: 1px solid var(--bg-4);
+    vertical-align: top;
+  }
+}
+
+.history-rollback-row--skipped {
+  color: var(--fg-1);
+}
+
+.history-rollback-row--partial td:first-child {
+  color: var(--warning-0, #b8860b);
+}
+
+.history-rollback-apply {
+  width: auto;
+}

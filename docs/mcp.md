@@ -141,6 +141,7 @@ At a high level, the server covers these workflows:
 - Statistics: list series, record, edit, and delete entries, and read raw entries, daily series, and summaries.
 - Saved Views: run, inspect, and validate `Saved View` items, whose content holds a `zealot-view` query definition.
 - Schema: item types and attribute kinds.
+- History: an item's revisions, restore a version or one field, and rollback by user and time with a preview.
 
 `apps/mcp/tests/docs_tests.rs` fails when either MCP doc names a tool the server does not register, or when the system prompt omits a registered tool. When checking a live server, prefer your MCP client's tool list over this human guide; a live server missing tools listed here is running an older build. If the client exposes an older tool surface, use the closest legacy tool names but keep the same operating rules: browse before deep reads, page until complete, verify schema before unfamiliar writes, and read before overwriting content.
 
@@ -217,8 +218,9 @@ Always resolve and inspect the target item before calling update or delete tools
 
 Before executing any of the following, the agent should present what it is about to do and ask the user to confirm:
 
-- `delete_item` — permanently removes the item and all its data
-- `delete_comment` — cannot be undone
+- `delete_item` — hides the item and its comments, blocks and entries (soft delete; `restore_revision` brings it back)
+- `delete_comment` — hides the comment (soft delete; restorable from its item's history)
+- `rollback_apply` — undoes a user's changes across many rows; always show `rollback_preview` first
 - `delete_rule` — removes the automation rule
 - `delete_media` — permanently removes the file or empty folder
 - `delete_item_type` — removes the type definition (items keep their data, but lose the type label)

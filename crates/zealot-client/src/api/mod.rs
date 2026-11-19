@@ -7,6 +7,7 @@ pub mod account;
 pub mod attributes;
 pub mod auth;
 pub mod comments;
+pub mod history;
 pub mod item_types;
 pub mod items;
 pub mod media;

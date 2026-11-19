@@ -148,4 +148,35 @@ pub trait RevisionRepo: Debug + Send + Sync {
 
     /// A row's revisions, oldest first.
     fn list_for_row(&self, table: SyncTable, row_id: &Id) -> Result<Vec<Revision>, RepoError>;
+
+    /// One revision by ID.
+    fn get(&self, revision_id: i64) -> Result<Option<Revision>, RepoError>;
+
+    /// Revisions of an item and of the rows that hang off it (comments, time
+    /// blocks, statistic and repeat entries), newest first.
+    fn list_for_item(&self, item_id: &Id, limit: i64) -> Result<Vec<Revision>, RepoError>;
+
+    /// Revisions by this user at or after `since_ms` in these scopes, oldest
+    /// first.
+    fn list_by_account(
+        &self,
+        account_id: &Id,
+        since_ms: i64,
+        scope_ids: &[Id],
+    ) -> Result<Vec<Revision>, RepoError>;
+
+    /// Every revision of these rows, oldest first: what rollback needs to see
+    /// whether someone else changed a field later.
+    fn list_for_rows(&self, rows: &[(SyncTable, Id)]) -> Result<Vec<Revision>, RepoError>;
+
+    /// Write fields back onto a row exactly as revisions store them: a column,
+    /// `types`, `kinds`, `attr:<key>` or `deleted`. `None` empties the field.
+    /// `created` is not writable and is ignored. Runs inside the caller's
+    /// change set, which records the revisions.
+    fn write_fields(
+        &self,
+        table: SyncTable,
+        row_id: &Id,
+        fields: &[(String, Option<Value>)],
+    ) -> Result<(), RepoError>;
 }

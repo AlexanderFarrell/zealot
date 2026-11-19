@@ -171,7 +171,7 @@ impl ZealotServer {
         ))
     }
 
-    #[rmcp::tool(description = "Delete a time block permanently by its block ID.")]
+    #[rmcp::tool(description = "Delete a time block by its block ID. The delete is soft: `item_history` on its item and `restore_revision` bring it back.")]
     pub async fn delete_time_block(
         &self,
         Parameters(p): Parameters<DeleteTimeBlockParams>,

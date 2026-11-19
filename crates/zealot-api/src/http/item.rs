@@ -879,7 +879,6 @@ struct ArchiveBody {
     subtree: bool,
 }
 
-/// Archive/unarchive is one atomic, account-bounded attribute mutation.
 /// The editor closed this item (switched away, tab closed, page hidden): the
 /// next save starts a new revision instead of folding into the open one.
 async fn close_session(
@@ -897,6 +896,7 @@ async fn close_session(
     Ok(Json(serde_json::json!({ "item_id": i64::from(item_id), "closed": closed })))
 }
 
+/// Archive/unarchive is one atomic, account-bounded attribute mutation.
 async fn set_archived(
     State(state): State<AppState>,
     Extension(actor): Extension<Actor>,

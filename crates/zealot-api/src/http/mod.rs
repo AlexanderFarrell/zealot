@@ -5,6 +5,7 @@ mod auth;
 mod comment;
 pub mod common;
 mod health;
+mod history;
 mod item;
 mod item_type;
 mod media;
@@ -59,6 +60,7 @@ fn build_router(state: AppState) -> Router {
         .nest("/auth", auth::routes(state.clone()))
         .nest("/comment", comment::routes(state.clone()))
         .nest("/analysis", analysis::routes(state.clone()))
+        .nest("/history", history::routes(state.clone()))
         .nest("/item", item::routes(state.clone()))
         .nest("/item_type", item_type::routes(state.clone()))
         .nest("/attribute", attribute::routes(state.clone()))

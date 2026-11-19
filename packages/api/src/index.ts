@@ -5,6 +5,7 @@ import { AttributeKindAPI } from './attribute_kind';
 import { ItemAPI } from "./item";
 import { ItemTypeAPI } from "./item_type";
 import { CommentAPI } from "./comment";
+import { HistoryAPI } from "./history";
 import { MediaAPI } from "./media";
 import { PlannerAPI } from "./planner";
 import { RepeatAPI } from "./repeat";
@@ -19,6 +20,7 @@ class ZealotAPI extends BaseAPI {
     public Item: ItemAPI;
     public ItemType: ItemTypeAPI;
     public Comment: CommentAPI;
+    public History: HistoryAPI;
     public Media: MediaAPI;
     public Planner: PlannerAPI;
     public Repeat: RepeatAPI;
@@ -32,6 +34,7 @@ class ZealotAPI extends BaseAPI {
         this.Attribute = new AttributeAPI(baseUrl);
         this.AttributeKind = new AttributeKindAPI(baseUrl);
         this.Comment = new CommentAPI(baseUrl);
+        this.History = new HistoryAPI(baseUrl);
         this.Item = new ItemAPI(baseUrl);
         this.ItemType = new ItemTypeAPI(baseUrl);
         this.Media = new MediaAPI(baseUrl);
