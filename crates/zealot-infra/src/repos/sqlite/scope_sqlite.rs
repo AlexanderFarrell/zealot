@@ -1,4 +1,4 @@
-use sqlx::SqlitePool;
+use crate::db::SqliteDb;
 use zealot_app::repos::{common::RepoError, scope::ScopeRepo};
 use zealot_domain::{
     common::id::Id,
@@ -7,12 +7,12 @@ use zealot_domain::{
 
 #[derive(Debug)]
 pub struct ScopeSqliteRepo {
-    pool: SqlitePool,
+    pool: SqliteDb,
 }
 
 impl ScopeSqliteRepo {
-    pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<SqliteDb>) -> Self {
+        Self { pool: pool.into() }
     }
 }
 

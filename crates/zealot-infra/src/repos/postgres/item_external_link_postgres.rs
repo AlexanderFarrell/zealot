@@ -1,15 +1,15 @@
-use sqlx::PgPool;
+use crate::db::PgDb;
 use zealot_app::repos::{common::RepoError, item_external_link::ItemExternalLinkRepo};
 use zealot_domain::{common::id::Id, item::ItemExternalLink};
 
 #[derive(Debug)]
 pub struct ItemExternalLinkPostgresRepo {
-    pool: PgPool,
+    pool: PgDb,
 }
 
 impl ItemExternalLinkPostgresRepo {
-    pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<PgDb>) -> Self {
+        Self { pool: pool.into() }
     }
 }
 

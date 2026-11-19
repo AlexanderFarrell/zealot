@@ -11,6 +11,9 @@ bcrypt.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
+either = "1"
+futures-core = "0.3"
+futures-util = "0.3"
 
 sha2.workspace = true
 hex.workspace = true

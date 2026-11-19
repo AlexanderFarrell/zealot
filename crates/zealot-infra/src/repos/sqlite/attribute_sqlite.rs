@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use serde_json::Value;
-use sqlx::SqlitePool;
+use crate::db::SqliteDb;
 use zealot_app::repos::{attribute::AttributeRepo, common::RepoError};
 use zealot_domain::{
     attribute::{
@@ -13,12 +13,12 @@ use zealot_domain::{
 
 #[derive(Debug)]
 pub struct AttributeSqliteRepo {
-    pool: SqlitePool,
+    pool: SqliteDb,
 }
 
 impl AttributeSqliteRepo {
-    pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<SqliteDb>) -> Self {
+        Self { pool: pool.into() }
     }
 }
 
@@ -291,7 +291,7 @@ impl AttributeRepo for AttributeSqliteRepo {
                 sqlx::query_as::<_, AttributeKindRow>(
                     "SELECT kind_id, account_id, key, description, base_type, config, is_system
                      FROM attribute_kind
-                     WHERE key = ? AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) OR is_system = 1)",
+                     WHERE key = ? AND ((scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL) OR is_system = 1)",
                 )
                 .bind(&key)
                 .bind(account_id_val)
@@ -316,7 +316,7 @@ impl AttributeRepo for AttributeSqliteRepo {
                 sqlx::query_as::<_, AttributeKindRow>(
                     "SELECT kind_id, account_id, key, description, base_type, config, is_system
                      FROM attribute_kind
-                     WHERE kind_id = ? AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) OR is_system = 1)",
+                     WHERE kind_id = ? AND ((scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL) OR is_system = 1)",
                 )
                 .bind(id_val)
                 .bind(account_id_val)
@@ -339,7 +339,7 @@ impl AttributeRepo for AttributeSqliteRepo {
                 let rows = sqlx::query_as::<_, AttributeKindRow>(
                     "SELECT kind_id, account_id, key, description, base_type, config, is_system
                      FROM attribute_kind
-                     WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) OR is_system = 1",
+                     WHERE (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL) OR is_system = 1",
                 )
                 .bind(account_id_val)
                 .fetch_all(&self.pool)
@@ -386,6 +386,28 @@ impl AttributeRepo for AttributeSqliteRepo {
         let config = dto.config.to_string();
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
+                // A deleted kind with this key in the home scope comes back,
+                // keeping its ID, instead of colliding with the unique key.
+                let revived = sqlx::query_as::<_, AttributeKindRow>(
+                    "UPDATE attribute_kind
+                     SET description = ?3, base_type = ?4, config = ?5, deleted = NULL
+                     WHERE kind_id = (SELECT kind_id FROM attribute_kind
+                                      WHERE key = ?2 AND deleted IS NOT NULL
+                                        AND scope_id = (SELECT scope_id FROM scope_member WHERE account_id = ?1 AND role = 'owner' ORDER BY scope_id LIMIT 1)
+                                      ORDER BY kind_id DESC LIMIT 1)
+                     RETURNING kind_id, account_id, key, description, base_type, config, is_system",
+                )
+                .bind(account_id_val)
+                .bind(&key)
+                .bind(&description)
+                .bind(&base_type)
+                .bind(&config)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(RepoError::from)?;
+                if let Some(row) = revived {
+                    return row_to_attribute_kind(row).map(Some);
+                }
                 sqlx::query_as::<_, AttributeKindRow>(
                     "INSERT INTO attribute_kind (account_id, key, description, base_type, config, is_system, scope_id)
                      VALUES (?1, ?2, ?3, ?4, ?5, 0, (SELECT scope_id FROM scope_member WHERE account_id = ?1 AND role = 'owner' ORDER BY scope_id LIMIT 1))
@@ -424,7 +446,7 @@ impl AttributeRepo for AttributeSqliteRepo {
                          description = COALESCE(?, description),
                          base_type = COALESCE(?, base_type),
                          config = COALESCE(?, config)
-                     WHERE kind_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)
+                     WHERE kind_id = ? AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL)
                      RETURNING kind_id, account_id, key, description, base_type, config, is_system",
                 )
                 .bind(key)
@@ -452,7 +474,7 @@ impl AttributeRepo for AttributeSqliteRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
                 sqlx::query_scalar::<_, i64>(
-                    "SELECT COUNT(*) FROM item WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND item_id IN (SELECT item_id FROM attribute WHERE key = ? UNION SELECT item_id FROM attribute_list_value WHERE key = ?)",
+                    "SELECT COUNT(*) FROM item WHERE (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL) AND item_id IN (SELECT item_id FROM attribute WHERE key = ? UNION SELECT item_id FROM attribute_list_value WHERE key = ?)",
                 )
                 .bind(account_id_val)
                 .bind(&key)
@@ -477,7 +499,7 @@ impl AttributeRepo for AttributeSqliteRepo {
                 let mut tx = self.pool.begin().await.map_err(RepoError::from)?;
                 for table in ["attribute", "attribute_list_value"] {
                     sqlx::query(&format!(
-                        "DELETE FROM {table} WHERE key = ? AND item_id IN (SELECT item_id FROM item WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?))"
+                        "DELETE FROM {table} WHERE key = ? AND item_id IN (SELECT item_id FROM item WHERE (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL))"
                     ))
                     .bind(&key)
                     .bind(account_id_val)
@@ -495,13 +517,64 @@ impl AttributeRepo for AttributeSqliteRepo {
         let key = key.to_string();
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
-                sqlx::query("DELETE FROM attribute_kind WHERE key = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)")
+                sqlx::query("UPDATE attribute_kind SET deleted = strftime('%s', 'now') WHERE key = ? AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL)")
                     .bind(&key)
                     .bind(account_id_val)
                     .execute(&self.pool)
                     .await
                     .map(|_| ())
                     .map_err(RepoError::from)
+            })
+        })
+    }
+
+    fn find_deleted_attribute_kind(
+        &self,
+        key: &str,
+        account_id: &Id,
+    ) -> Result<Option<Id>, RepoError> {
+        let account_id_val = i64::from(*account_id);
+        let key = key.to_string();
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async {
+                let id: Option<i64> = sqlx::query_scalar(
+                    "SELECT kind_id FROM attribute_kind
+                     WHERE key = ?2 AND deleted IS NOT NULL
+                       AND scope_id = (SELECT scope_id FROM scope_member WHERE account_id = ?1 AND role = 'owner' ORDER BY scope_id LIMIT 1)
+                     ORDER BY kind_id DESC LIMIT 1",
+                )
+                .bind(account_id_val)
+                .bind(&key)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(RepoError::from)?;
+                id.map(|id| Id::try_from(id).map_err(|e| RepoError::DatabaseError { err: e.to_string() }))
+                    .transpose()
+            })
+        })
+    }
+
+    fn item_ids_with_values_for_kind(
+        &self,
+        key: &str,
+        account_id: &Id,
+    ) -> Result<Vec<Id>, RepoError> {
+        let account_id_val = i64::from(*account_id);
+        let key = key.to_string();
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async {
+                let ids: Vec<i64> = sqlx::query_scalar(
+                    "SELECT item_id FROM item WHERE (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL) AND item_id IN (SELECT item_id FROM attribute WHERE key = ? UNION SELECT item_id FROM attribute_list_value WHERE key = ?) ORDER BY item_id",
+                )
+                .bind(account_id_val)
+                .bind(&key)
+                .bind(&key)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(RepoError::from)?;
+                ids.into_iter()
+                    .map(|id| Id::try_from(id).map_err(|e| RepoError::DatabaseError { err: e.to_string() }))
+                    .collect()
             })
         })
     }

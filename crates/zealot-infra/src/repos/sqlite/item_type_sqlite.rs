@@ -1,7 +1,7 @@
 use crate::repos::ID_CHUNK;
 use std::collections::{BTreeMap, HashMap};
 
-use sqlx::SqlitePool;
+use crate::db::SqliteDb;
 use zealot_app::repos::{
     common::RepoError,
     item_type::{ItemTypeRepo, MissingGroup, Offender, RequiredChange},
@@ -20,12 +20,12 @@ use crate::repos::override_sets;
 
 #[derive(Debug)]
 pub struct ItemTypeSqliteRepo {
-    pool: SqlitePool,
+    pool: SqliteDb,
 }
 
 impl ItemTypeSqliteRepo {
-    pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<SqliteDb>) -> Self {
+        Self { pool: pool.into() }
     }
 }
 
@@ -104,14 +104,14 @@ fn rows_to_item_type_summaries(
 
 /// Types an account sees: those of its scopes, plus system types it has not shadowed with
 /// one of the same name (Z277). Binds the account id twice.
-const VISIBLE_TYPE: &str = "(it.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) OR (it.account_id IS NULL AND NOT EXISTS (
-        SELECT 1 FROM item_type own WHERE own.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND own.name = it.name)))";
+const VISIBLE_TYPE: &str = "((it.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND it.deleted IS NULL) OR (it.account_id IS NULL AND NOT EXISTS (
+        SELECT 1 FROM item_type own WHERE (own.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND own.deleted IS NULL) AND own.name = it.name)))";
 
 const ITEM_TYPE_SELECT: &str = "
     SELECT it.type_id, it.name, it.description, it.account_id, ak.key AS required_key, lnk.default_value AS required_default
     FROM item_type it
     LEFT JOIN item_type_attribute_kind_link lnk ON it.type_id = lnk.item_type_id
-    LEFT JOIN attribute_kind ak ON lnk.attribute_kind_id = ak.kind_id
+    LEFT JOIN attribute_kind ak ON lnk.attribute_kind_id = ak.kind_id AND ak.deleted IS NULL
 ";
 
 impl ItemTypeRepo for ItemTypeSqliteRepo {
@@ -151,6 +151,7 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
                         it.name,
                         it.account_id,
                         (SELECT COUNT(*) FROM item_type_attribute_kind_link lnk
+                         JOIN attribute_kind ak ON ak.kind_id = lnk.attribute_kind_id AND ak.deleted IS NULL
                          WHERE lnk.item_type_id = it.type_id) AS required_attributes_count,
                         COALESCE((SELECT SUM(c.total_count - CASE WHEN ? THEN 0 ELSE c.archived_count END)
                                   FROM item_type_count c
@@ -188,7 +189,7 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
                      FROM item_item_type_link l
                      JOIN item i ON i.item_id = l.item_id
                      LEFT JOIN attribute a ON a.item_id = i.item_id AND a.key = 'Archived' AND a.value_int = 1
-                     WHERE i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)
+                     WHERE (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND i.deleted IS NULL)
                      GROUP BY i.scope_id, l.type_id",
                 )
                 .bind(account_id_val)
@@ -211,7 +212,7 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
                 let rows = sqlx::query_as::<_, ItemTypeWithRequiredRow>(&format!(
-                    "{} WHERE it.type_id = ? AND (it.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) OR it.account_id IS NULL) ORDER BY it.type_id",
+                    "{} WHERE it.type_id = ? AND ((it.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND it.deleted IS NULL) OR it.account_id IS NULL) ORDER BY it.type_id",
                     ITEM_TYPE_SELECT
                 ))
                 .bind(type_id_val)
@@ -273,7 +274,7 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
                     "SELECT lnk.item_id, it.type_id, it.name, it.account_id
                      FROM item_item_type_link lnk
                      JOIN item_type it ON it.type_id = lnk.type_id
-                     WHERE lnk.item_id IN ({}) AND (it.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) OR it.account_id IS NULL)
+                     WHERE lnk.item_id IN ({}) AND ((it.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND it.deleted IS NULL) OR it.account_id IS NULL)
                      ORDER BY lnk.item_id, it.type_id",
                     placeholders
                 );
@@ -323,7 +324,7 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
                      FROM item_item_type_link lnk
                      JOIN item_type it ON it.type_id = lnk.type_id
                      JOIN item i ON i.item_id = lnk.item_id
-                     WHERE it.name = ? AND i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND (it.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) OR it.account_id IS NULL)
+                     WHERE it.name = ? AND (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND i.deleted IS NULL) AND ((it.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND it.deleted IS NULL) OR it.account_id IS NULL)
                      ORDER BY lnk.item_id",
                 )
                 .bind(&name)
@@ -355,7 +356,37 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
         let required = dto.required_attributes.clone();
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
-                let type_id: i64 = sqlx::query_scalar(
+                // A deleted type with this name in the home scope comes back,
+                // keeping its ID, with no members and no requirements: it is
+                // created afresh, not restored.
+                let revived: Option<i64> = sqlx::query_scalar(
+                    "UPDATE item_type SET description = ?2, deleted = NULL
+                     WHERE type_id = (SELECT type_id FROM item_type
+                                      WHERE name = ?1 AND deleted IS NOT NULL AND scope_id = (SELECT scope_id FROM scope_member WHERE account_id = ?3 AND role = 'owner' ORDER BY scope_id LIMIT 1)
+                                      ORDER BY type_id DESC LIMIT 1)
+                     RETURNING type_id",
+                )
+                .bind(&name)
+                .bind(&description)
+                .bind(account_id_val)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(RepoError::from)?;
+                if let Some(type_id) = revived {
+                    for sql in [
+                        "DELETE FROM item_type_attribute_kind_link WHERE item_type_id = ?1",
+                        "DELETE FROM item_item_type_link WHERE type_id = ?1",
+                    ] {
+                        sqlx::query(sql)
+                            .bind(type_id)
+                            .execute(&self.pool)
+                            .await
+                            .map_err(RepoError::from)?;
+                    }
+                }
+                let type_id: i64 = match revived {
+                    Some(type_id) => type_id,
+                    None => sqlx::query_scalar(
                     "INSERT INTO item_type (name, description, account_id, scope_id) VALUES (?1, ?2, ?3, (SELECT scope_id FROM scope_member WHERE account_id = ?3 AND role = 'owner' ORDER BY scope_id LIMIT 1)) RETURNING type_id",
                 )
                 .bind(&name)
@@ -363,13 +394,14 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
                 .bind(account_id_val)
                 .fetch_one(&self.pool)
                 .await
-                .map_err(RepoError::from)?;
+                .map_err(RepoError::from)?,
+                };
 
                 for key in &required {
                     sqlx::query(
                         "INSERT OR IGNORE INTO item_type_attribute_kind_link (attribute_kind_id, item_type_id)
                          SELECT ak.kind_id, ? FROM attribute_kind ak
-                         WHERE ak.key = ? AND (ak.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) OR ak.is_system = 1)",
+                         WHERE ak.key = ? AND ((ak.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND ak.deleted IS NULL) OR ak.is_system = 1)",
                     )
                     .bind(type_id)
                     .bind(key)
@@ -408,7 +440,7 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
                     "UPDATE item_type
                      SET name = COALESCE(?, name),
                          description = COALESCE(?, description)
-                     WHERE type_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)",
+                     WHERE type_id = ? AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL)",
                 )
                 .bind(name)
                 .bind(description)
@@ -430,12 +462,53 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
                 sqlx::query_scalar::<_, i64>(
-                    "SELECT COUNT(*) FROM item_item_type_link WHERE type_id = ?",
+                    "SELECT COUNT(*) FROM item_item_type_link l JOIN item i ON i.item_id = l.item_id WHERE l.type_id = ? AND i.deleted IS NULL",
                 )
                 .bind(type_id_val)
                 .fetch_one(&self.pool)
                 .await
                 .map_err(RepoError::from)
+            })
+        })
+    }
+
+    fn find_deleted_item_type(
+        &self,
+        name: &str,
+        account_id: &Id,
+    ) -> Result<Option<(Id, Vec<Id>)>, RepoError> {
+        let account_id_val = i64::from(*account_id);
+        let name = name.to_string();
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async {
+                let type_id: Option<i64> = sqlx::query_scalar(
+                    "SELECT type_id FROM item_type
+                     WHERE name = ?1 AND deleted IS NOT NULL
+                       AND scope_id = (SELECT scope_id FROM scope_member WHERE account_id = ?2 AND role = 'owner' ORDER BY scope_id LIMIT 1)
+                     ORDER BY type_id DESC LIMIT 1",
+                )
+                .bind(&name)
+                .bind(account_id_val)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(RepoError::from)?;
+                let Some(type_id) = type_id else {
+                    return Ok(None);
+                };
+                let members: Vec<i64> = sqlx::query_scalar(
+                    "SELECT item_id FROM item_item_type_link WHERE type_id = ?1 ORDER BY item_id",
+                )
+                .bind(type_id)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(RepoError::from)?;
+                let to_id = |id: i64| {
+                    Id::try_from(id).map_err(|e| RepoError::DatabaseError { err: e.to_string() })
+                };
+                Ok(Some((
+                    to_id(type_id)?,
+                    members.into_iter().map(to_id).collect::<Result<_, _>>()?,
+                )))
             })
         })
     }
@@ -446,7 +519,7 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
                 let result =
-                    sqlx::query("DELETE FROM item_type WHERE type_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)")
+                    sqlx::query("UPDATE item_type SET deleted = strftime('%s', 'now') WHERE type_id = ? AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL)")
                         .bind(type_id_val)
                         .bind(account_id_val)
                         .execute(&self.pool)
@@ -473,7 +546,7 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
                     sqlx::query(
                         "INSERT OR IGNORE INTO item_type_attribute_kind_link (attribute_kind_id, item_type_id)
                          SELECT ak.kind_id, ? FROM attribute_kind ak
-                         WHERE ak.key = ? AND (ak.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) OR ak.is_system = 1)",
+                         WHERE ak.key = ? AND ((ak.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND ak.deleted IS NULL) OR ak.is_system = 1)",
                     )
                     .bind(type_id_val)
                     .bind(key)
@@ -504,7 +577,7 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
                          WHERE item_type_id = ?
                          AND attribute_kind_id IN (
                              SELECT ak.kind_id FROM attribute_kind ak
-                             WHERE ak.key = ? AND (ak.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) OR ak.is_system = 1)
+                             WHERE ak.key = ? AND ((ak.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND ak.deleted IS NULL) OR ak.is_system = 1)
                          )",
                     )
                     .bind(type_id_val)
@@ -536,7 +609,7 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
                          SELECT i.item_id, it.type_id
                          FROM item i
                          JOIN item_type it
-                         WHERE i.item_id = ? AND i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND it.name = ?
+                         WHERE i.item_id = ? AND (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND i.deleted IS NULL) AND it.name = ?
                            AND {VISIBLE_TYPE}",
                     ))
                     .bind(item_id_val)
@@ -570,7 +643,7 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
                          WHERE item_id = ? AND type_id IN (
                              SELECT it.type_id
                              FROM item_type it
-                             WHERE it.name = ? AND (it.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) OR it.account_id IS NULL)
+                             WHERE it.name = ? AND ((it.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND it.deleted IS NULL) OR it.account_id IS NULL)
                          )",
                     )
                     .bind(item_id_val)
@@ -607,7 +680,7 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 let is_kind: bool = sqlx::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM attribute_kind
-                     WHERE key = ?1 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?2) OR is_system = 1))",
+                     WHERE key = ?1 AND ((scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?2) AND deleted IS NULL) OR is_system = 1))",
                 )
                 .bind(&key)
                 .bind(account_id_val)
@@ -620,7 +693,7 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
 
                 let from = format!(
                     "FROM item_item_type_link l JOIN item i ON i.item_id = l.item_id
-                     WHERE l.type_id = ?1 AND i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?2) AND {}",
+                     WHERE l.type_id = ?1 AND (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?2) AND i.deleted IS NULL) AND {}",
                     missing_value("?3")
                 );
                 let groups_sql = format!(
@@ -695,7 +768,7 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
                     .join(" OR ");
                 let sql = format!(
                     "SELECT COUNT(*) FROM item_item_type_link l JOIN item i ON i.item_id = l.item_id
-                     WHERE l.type_id = ?1 AND i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?2) AND ({any})"
+                     WHERE l.type_id = ?1 AND (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?2) AND i.deleted IS NULL) AND ({any})"
                 );
                 let mut query = sqlx::query_scalar::<_, i64>(&sql)
                     .bind(type_id_val)
@@ -721,10 +794,10 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
                 let rows: Vec<(i64, String)> = sqlx::query_as(
                     "SELECT lnk.item_type_id, lnk.default_value
                      FROM item_type_attribute_kind_link lnk
-                     JOIN attribute_kind ak ON ak.kind_id = lnk.attribute_kind_id
+                     JOIN attribute_kind ak ON ak.kind_id = lnk.attribute_kind_id AND ak.deleted IS NULL
                      JOIN item_type it ON it.type_id = lnk.item_type_id
-                     WHERE ak.key = ?1 AND (ak.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?2) OR ak.is_system = 1)
-                       AND (it.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?2) OR it.account_id IS NULL)
+                     WHERE ak.key = ?1 AND ((ak.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?2) AND ak.deleted IS NULL) OR ak.is_system = 1)
+                       AND ((it.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?2) AND it.deleted IS NULL) OR it.account_id IS NULL)
                        AND lnk.default_value IS NOT NULL
                      ORDER BY lnk.item_type_id",
                 )
@@ -763,7 +836,7 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
                         "UPDATE item_type
                          SET name = COALESCE(?1, name),
                              description = COALESCE(?2, description)
-                         WHERE type_id = ?3 AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?4)",
+                         WHERE type_id = ?3 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?4) AND deleted IS NULL)",
                     )
                     .bind(&change.name)
                     .bind(&change.description)
@@ -778,7 +851,7 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
                     sqlx::query(
                         "INSERT OR IGNORE INTO item_type_attribute_kind_link (attribute_kind_id, item_type_id)
                          SELECT ak.kind_id, ?1 FROM attribute_kind ak
-                         WHERE ak.key = ?2 AND (ak.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?3) OR ak.is_system = 1)",
+                         WHERE ak.key = ?2 AND ((ak.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?3) AND ak.deleted IS NULL) OR ak.is_system = 1)",
                     )
                     .bind(type_id_val)
                     .bind(key)
@@ -794,7 +867,7 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
                          WHERE item_type_id = ?1
                          AND attribute_kind_id IN (
                              SELECT ak.kind_id FROM attribute_kind ak
-                             WHERE ak.key = ?2 AND (ak.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?3) OR ak.is_system = 1)
+                             WHERE ak.key = ?2 AND ((ak.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?3) AND ak.deleted IS NULL) OR ak.is_system = 1)
                          )",
                     )
                     .bind(type_id_val)
@@ -811,7 +884,7 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
                          WHERE item_type_id = ?2
                          AND attribute_kind_id IN (
                              SELECT ak.kind_id FROM attribute_kind ak
-                             WHERE ak.key = ?3 AND (ak.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?4) OR ak.is_system = 1)
+                             WHERE ak.key = ?3 AND ((ak.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?4) AND ak.deleted IS NULL) OR ak.is_system = 1)
                          )",
                     )
                     .bind(value.as_ref().map(|v| v.to_string()))
@@ -828,7 +901,7 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
                     let key = &backfill.key;
                     let from = format!(
                         "FROM item_item_type_link l JOIN item i ON i.item_id = l.item_id
-                         WHERE l.type_id = ?1 AND i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?2) AND {} AND {}",
+                         WHERE l.type_id = ?1 AND (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?2) AND i.deleted IS NULL) AND {} AND {}",
                         missing_value("?3"),
                         override_sets::exact_set(&backfill.universe, &backfill.set)
                     );
@@ -910,7 +983,7 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 let keys: Vec<String> = sqlx::query_scalar(
                     "SELECT ak.key FROM item_type_attribute_kind_link lnk
-                     JOIN attribute_kind ak ON ak.kind_id = lnk.attribute_kind_id
+                     JOIN attribute_kind ak ON ak.kind_id = lnk.attribute_kind_id AND ak.deleted IS NULL
                      WHERE lnk.item_type_id = ?1 ORDER BY ak.key",
                 )
                 .bind(type_id_val)
@@ -930,7 +1003,7 @@ impl ItemTypeRepo for ItemTypeSqliteRepo {
                     .join(" OR ");
                 let from = format!(
                     "FROM item_item_type_link l JOIN item i ON i.item_id = l.item_id
-                     WHERE l.type_id = ?1 AND i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?2) AND ({any_missing})"
+                     WHERE l.type_id = ?1 AND (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?2) AND i.deleted IS NULL) AND ({any_missing})"
                 );
 
                 let total_sql = format!("SELECT COUNT(*) {from}");

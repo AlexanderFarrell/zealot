@@ -13,7 +13,7 @@ use zealot_domain::{
     },
 };
 
-use crate::repos::{common::RepoError, statistic::StatisticRepo};
+use crate::repos::{common::RepoError, revision::SyncTable, statistic::StatisticRepo};
 
 use super::item::{ItemService, ItemServiceError};
 
@@ -145,14 +145,19 @@ impl StatisticService {
         if let Some(related_item_id) = related_item_id {
             self.require_item(related_item_id, account)?;
         }
-        let entry = self.repo.create(
-            item_id,
-            dto.value,
-            occurred_at,
-            related_item_id,
-            normalize_comment(dto.comment.clone()),
-            account,
-        )?;
+        let cs = self.item_service.change_sets();
+        let entry = cs.run(account, || {
+            let entry = self.repo.create(
+                item_id,
+                dto.value,
+                occurred_at,
+                related_item_id,
+                normalize_comment(dto.comment.clone()),
+                account,
+            )?;
+            cs.created(SyncTable::StatisticEntry, entry.statistic_entry_id)?;
+            Ok::<_, StatisticServiceError>(entry)
+        })?;
         tracing::info!(account_id = ?account.account_id, statistic_entry_id = ?entry.statistic_entry_id, item_id = ?item_id, "statistic entry created");
         Ok(entry)
     }
@@ -191,17 +196,20 @@ impl StatisticService {
             Some(value) => normalize_comment(value.clone()),
             None => current.comment,
         };
-        let entry = self
-            .repo
-            .update(
-                statistic_entry_id,
-                value,
-                occurred_at,
-                related_item_id,
-                comment,
-                account,
-            )?
-            .ok_or(StatisticServiceError::NotFound)?;
+        let cs = self.item_service.change_sets();
+        let entry = cs.run(account, || {
+            cs.touch(SyncTable::StatisticEntry, &[statistic_entry_id])?;
+            self.repo
+                .update(
+                    statistic_entry_id,
+                    value,
+                    occurred_at,
+                    related_item_id,
+                    comment,
+                    account,
+                )?
+                .ok_or(StatisticServiceError::NotFound)
+        })?;
         tracing::info!(account_id = ?account.account_id, ?statistic_entry_id, "statistic entry updated");
         Ok(entry)
     }
@@ -216,9 +224,14 @@ impl StatisticService {
             .get(statistic_entry_id, account)?
             .ok_or(StatisticServiceError::NotFound)?;
         self.require_statistic(current.item_id, account)?;
-        if !self.repo.delete(statistic_entry_id, account)? {
-            return Err(StatisticServiceError::NotFound);
-        }
+        let cs = self.item_service.change_sets();
+        cs.run(account, || {
+            cs.touch(SyncTable::StatisticEntry, &[statistic_entry_id])?;
+            if !self.repo.delete(statistic_entry_id, account)? {
+                return Err(StatisticServiceError::NotFound);
+            }
+            Ok(())
+        })?;
         tracing::info!(account_id = ?account.account_id, ?statistic_entry_id, "statistic entry deleted");
         Ok(())
     }

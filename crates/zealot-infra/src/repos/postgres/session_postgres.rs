@@ -1,4 +1,4 @@
-use sqlx::PgPool;
+use crate::db::PgDb;
 use zealot_app::repos::{common::RepoError, session::SessionRepo};
 use zealot_domain::{
     account::Account,
@@ -34,12 +34,12 @@ fn row_to_account(row: AccountRow) -> Result<Account, RepoError> {
 
 #[derive(Debug)]
 pub struct SessionPostgresRepo {
-    pool: PgPool,
+    pool: PgDb,
 }
 
 impl SessionPostgresRepo {
-    pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<PgDb>) -> Self {
+        Self { pool: pool.into() }
     }
 }
 

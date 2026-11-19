@@ -12,7 +12,7 @@ use zealot_domain::{
 
 use crate::{
     ports::events::{EventPort, ZealotEvent},
-    repos::{comment::CommentRepo, common::RepoError},
+    repos::{comment::CommentRepo, common::RepoError, revision::SyncTable},
 };
 
 use super::item::ItemService;
@@ -104,19 +104,22 @@ impl CommentService {
         dto: &AddCommentDto,
         account: &Account,
     ) -> Result<Option<Comment>, CommentServiceError> {
-        match self.repo.add_comment(dto, &account.account_id)? {
+        let cs = self.item_service.change_sets();
+        cs.run(account, || match self.repo.add_comment(dto, &account.account_id)? {
             Some(core) => {
+                cs.created(SyncTable::Comment, core.comment_id)?;
                 let comment = self.hydrate(core, account)?;
                 tracing::info!(account_id = ?account.account_id, comment_id = ?comment.comment_id, item_id = ?comment.item.item_id, "comment added");
                 self.event_port.emit(ZealotEvent::CommentAdded {
                     account_id: account.account_id,
+                    edited_at: crate::change_set::edited_at_ms(),
                     item_id: comment.item.item_id,
                     comment: comment.clone(),
                 });
                 Ok(Some(comment))
             }
             None => Ok(None),
-        }
+        })
     }
 
     pub async fn update_comment(
@@ -124,14 +127,20 @@ impl CommentService {
         dto: &UpdateCommentDto,
         account: &Account,
     ) -> Result<Option<Comment>, CommentServiceError> {
-        match self.repo.update_comment(dto, &account.account_id)? {
-            Some(core) => {
-                let comment = self.hydrate(core, account)?;
-                tracing::info!(account_id = ?account.account_id, comment_id = ?comment.comment_id, "comment updated");
-                Ok(Some(comment))
+        let cs = self.item_service.change_sets();
+        cs.run(account, || {
+            if let Ok(comment_id) = Id::try_from(dto.comment_id) {
+                cs.touch(SyncTable::Comment, &[comment_id])?;
             }
-            None => Ok(None),
-        }
+            match self.repo.update_comment(dto, &account.account_id)? {
+                Some(core) => {
+                    let comment = self.hydrate(core, account)?;
+                    tracing::info!(account_id = ?account.account_id, comment_id = ?comment.comment_id, "comment updated");
+                    Ok(Some(comment))
+                }
+                None => Ok(None),
+            }
+        })
     }
 
     pub async fn delete_comment(
@@ -139,8 +148,12 @@ impl CommentService {
         comment_id: &Id,
         account: &Account,
     ) -> Result<(), CommentServiceError> {
-        self.repo.delete_comment(comment_id, &account.account_id)?;
-        tracing::info!(account_id = ?account.account_id, ?comment_id, "comment deleted");
-        Ok(())
+        let cs = self.item_service.change_sets();
+        cs.run(account, || {
+            cs.touch(SyncTable::Comment, &[*comment_id])?;
+            self.repo.delete_comment(comment_id, &account.account_id)?;
+            tracing::info!(account_id = ?account.account_id, ?comment_id, "comment deleted");
+            Ok(())
+        })
     }
 }

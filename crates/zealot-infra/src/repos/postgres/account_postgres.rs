@@ -1,4 +1,4 @@
-use sqlx::PgPool;
+use crate::db::PgDb;
 use zealot_app::repos::{account::AccountRepo, common::RepoError};
 use zealot_domain::{
     account::{Account, ApiKeyRecord, CreateAccountDto},
@@ -50,12 +50,12 @@ fn row_to_api_key_record(row: ApiKeyRow) -> Result<ApiKeyRecord, RepoError> {
 
 #[derive(Debug)]
 pub struct AccountPostgresRepo {
-    pool: PgPool,
+    pool: PgDb,
 }
 
 impl AccountPostgresRepo {
-    pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<PgDb>) -> Self {
+        Self { pool: pool.into() }
     }
 }
 

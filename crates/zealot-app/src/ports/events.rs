@@ -8,33 +8,54 @@ use zealot_domain::{
 pub enum ZealotEvent {
     ItemCreated {
         account_id: Id,
+        /// When the edit was made, in milliseconds since the Unix epoch. Rules
+        /// use it instead of "now", so an edit synced later keeps its time.
+        edited_at: i64,
         item: Item,
     },
     ItemUpdated {
         account_id: Id,
+        /// When the edit was made, in milliseconds since the Unix epoch. Rules
+        /// use it instead of "now", so an edit synced later keeps its time.
+        edited_at: i64,
         item: Item,
     },
     ItemDeleted {
         account_id: Id,
+        /// When the edit was made, in milliseconds since the Unix epoch. Rules
+        /// use it instead of "now", so an edit synced later keeps its time.
+        edited_at: i64,
         item_id: Id,
     },
     CommentAdded {
         account_id: Id,
+        /// When the edit was made, in milliseconds since the Unix epoch. Rules
+        /// use it instead of "now", so an edit synced later keeps its time.
+        edited_at: i64,
         item_id: Id,
         comment: Comment,
     },
     TypeAssigned {
         account_id: Id,
+        /// When the edit was made, in milliseconds since the Unix epoch. Rules
+        /// use it instead of "now", so an edit synced later keeps its time.
+        edited_at: i64,
         item: Item,
         type_name: String,
     },
     TypeUnassigned {
         account_id: Id,
+        /// When the edit was made, in milliseconds since the Unix epoch. Rules
+        /// use it instead of "now", so an edit synced later keeps its time.
+        edited_at: i64,
         item: Item,
         type_name: String,
     },
     AttributeSet {
         account_id: Id,
+        /// When the edit was made, in milliseconds since the Unix epoch. Rules
+        /// use it instead of "now", so an edit synced later keeps its time.
+        edited_at: i64,
         item: Item,
         attribute_key: String,
         /// Value before the write; `None` when the attribute was unset.
@@ -54,6 +75,19 @@ impl ZealotEvent {
             Self::TypeAssigned { account_id, .. } => account_id,
             Self::TypeUnassigned { account_id, .. } => account_id,
             Self::AttributeSet { account_id, .. } => account_id,
+        }
+    }
+
+    /// When the edit was made, in milliseconds since the Unix epoch.
+    pub fn edited_at(&self) -> i64 {
+        match self {
+            Self::ItemCreated { edited_at, .. }
+            | Self::ItemUpdated { edited_at, .. }
+            | Self::ItemDeleted { edited_at, .. }
+            | Self::CommentAdded { edited_at, .. }
+            | Self::TypeAssigned { edited_at, .. }
+            | Self::TypeUnassigned { edited_at, .. }
+            | Self::AttributeSet { edited_at, .. } => *edited_at,
         }
     }
 
@@ -119,6 +153,22 @@ impl EventPort for NoopEventPort {
     fn emit(&self, _event: ZealotEvent) {}
 }
 
+tokio::task_local! {
+    /// The rule whose script is running in this task, so its writes are
+    /// recorded with its ID.
+    static CURRENT_RULE: Id;
+}
+
+/// Run `fut` as rule `rule_id`: writes it makes record the rule.
+pub async fn with_current_rule<F: std::future::Future>(rule_id: Id, fut: F) -> F::Output {
+    CURRENT_RULE.scope(rule_id, fut).await
+}
+
+/// The rule running in this task, if any.
+pub fn current_rule_id() -> Option<Id> {
+    CURRENT_RULE.try_with(|id| *id).ok()
+}
+
 thread_local! {
     static RULE_EXECUTION_DEPTH: Cell<u32> = const { Cell::new(0) };
 }
@@ -174,6 +224,7 @@ mod tests {
     fn attribute_set(key: &str, old: Option<Attribute>, new: Option<Attribute>) -> ZealotEvent {
         ZealotEvent::AttributeSet {
             account_id: id(1),
+            edited_at: 0,
             item: item(),
             attribute_key: key.into(),
             old_value: old,
@@ -216,6 +267,7 @@ mod tests {
     fn type_events_respect_the_type_name_filter() {
         let assigned = ZealotEvent::TypeAssigned {
             account_id: id(1),
+            edited_at: 0,
             item: item(),
             type_name: "Ticket".into(),
         };
@@ -232,6 +284,7 @@ mod tests {
     fn other_events_fire_only_their_own_trigger() {
         let created = ZealotEvent::ItemCreated {
             account_id: id(1),
+            edited_at: 0,
             item: item(),
         };
         assert!(created.should_fire(&TriggerKind::OnItemCreate));

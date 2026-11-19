@@ -159,6 +159,16 @@ export async function post_req(url: string, data: any, on_error: string = `Faile
     return requestWithHandling(url, init, on_error, (response) => response);
 }
 
+/**
+ * POST that outlives the page: it still goes out when the tab closes or the
+ * app navigates away. It never waits for a CSRF token (one is loaded by any
+ * earlier write) and ignores failures, so it suits best-effort signals only.
+ */
+export function post_keepalive(url: string): void {
+    const headers: Record<string, string> = _apiKey ? { 'X-Api-Key': _apiKey } : withCsrf({});
+    void _fetch(url, { method: 'POST', headers, keepalive: true, credentials: 'include' }).catch(() => undefined);
+}
+
 export async function post_req_form_data(url: string, data: FormData, on_error: string = `Failed to submit form to ${url}`) {
     const init = await buildRequestInit("POST", {}, data);
     return requestWithHandling(url, init, on_error, (response) => response);

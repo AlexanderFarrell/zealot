@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use sqlx::SqlitePool;
+use crate::db::SqliteDb;
 use zealot_app::repos::ZealotRepos;
 
 use crate::repos::sqlite::{
@@ -27,13 +27,15 @@ pub mod item_type_sqlite;
 pub mod item_view_sqlite;
 pub mod meta_sqlite;
 pub mod repeat_sqlite;
+pub mod revision_sqlite;
 pub mod rule_sqlite;
 pub mod scope_sqlite;
 pub mod session_sqlite;
 pub mod statistic_sqlite;
 pub mod time_block_sqlite;
 
-pub fn get_sqlite_repos(pool: SqlitePool) -> ZealotRepos {
+pub fn get_sqlite_repos(pool: sqlx::SqlitePool) -> ZealotRepos {
+    let pool = SqliteDb::new(pool);
     ZealotRepos {
         account: Arc::new(AccountSqliteRepo::new(pool.clone())),
         attribute: Arc::new(AttributeSqliteRepo::new(pool.clone())),
@@ -47,6 +49,7 @@ pub fn get_sqlite_repos(pool: SqlitePool) -> ZealotRepos {
         item_view: Arc::new(ItemViewSqliteRepo::new(pool.clone())),
         meta: Arc::new(MetaSqliteRepo::new(pool.clone())),
         repeat: Arc::new(RepeatSqliteRepo::new(pool.clone())),
+        revision: Arc::new(revision_sqlite::RevisionSqliteRepo::new(pool.clone())),
         rule: Arc::new(RuleSqliteRepo::new(pool.clone())),
         scope: Arc::new(ScopeSqliteRepo::new(pool.clone())),
         session: Arc::new(SessionSqliteRepo::new(pool.clone())),

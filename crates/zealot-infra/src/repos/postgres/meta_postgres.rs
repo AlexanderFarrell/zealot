@@ -1,14 +1,14 @@
-use sqlx::PgPool;
+use crate::db::PgDb;
 use zealot_app::repos::meta::MetaRepo;
 
 #[derive(Debug)]
 pub struct MetaPostgresRepo {
-    pool: PgPool,
+    pool: PgDb,
 }
 
 impl MetaPostgresRepo {
-    pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<PgDb>) -> Self {
+        Self { pool: pool.into() }
     }
 }
 

@@ -1,4 +1,4 @@
-use sqlx::PgPool;
+use crate::db::PgDb;
 use zealot_app::repos::{common::RepoError, scope::ScopeRepo};
 use zealot_domain::{
     common::id::Id,
@@ -7,12 +7,12 @@ use zealot_domain::{
 
 #[derive(Debug)]
 pub struct ScopePostgresRepo {
-    pool: PgPool,
+    pool: PgDb,
 }
 
 impl ScopePostgresRepo {
-    pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<PgDb>) -> Self {
+        Self { pool: pool.into() }
     }
 }
 

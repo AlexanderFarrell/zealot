@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use chrono::NaiveDate;
 use serde_json::Value;
-use sqlx::SqlitePool;
+use crate::db::SqliteDb;
 use zealot_app::repos::{
     common::RepoError,
     item_attribute_value::{ItemAttributeValueRepo, ItemQuery},
@@ -20,12 +20,12 @@ use zealot_domain::{
 
 #[derive(Debug)]
 pub struct ItemAttributeValueSqliteRepo {
-    pool: SqlitePool,
+    pool: SqliteDb,
 }
 
 impl ItemAttributeValueSqliteRepo {
-    pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<SqliteDb>) -> Self {
+        Self { pool: pool.into() }
     }
 }
 
@@ -207,11 +207,11 @@ pub(super) fn scalar_to_cols(
 
 async fn get_kind_scalar_map(
     account_id: i64,
-    pool: &SqlitePool,
+    pool: &SqliteDb,
 ) -> Result<HashMap<String, AttributeBaseScalarType>, RepoError> {
     let rows = sqlx::query_as::<_, AttrKindRow>(
         "SELECT key, base_type, config FROM attribute_kind
-         WHERE scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) OR is_system = 1",
+         WHERE (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL) OR is_system = 1",
     )
     .bind(account_id)
     .fetch_all(pool)
@@ -231,7 +231,7 @@ async fn get_kind_scalar_map(
 async fn write_attributes(
     item_id: i64,
     attributes: &HashMap<String, Attribute>,
-    pool: &SqlitePool,
+    pool: &SqliteDb,
 ) -> Result<(), RepoError> {
     for (key, attr) in attributes {
         match attr {
@@ -633,7 +633,7 @@ fn sort_column(base_type: &AttributeBaseScalarType) -> &'static str {
     }
 }
 
-/// WHERE clause (after `i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)`), its bind values, and the ORDER BY with its bind values.
+/// WHERE clause (after `(i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND i.deleted IS NULL)`), its bind values, and the ORDER BY with its bind values.
 struct QuerySql {
     where_sql: String,
     where_values: Vec<SqlValue>,
@@ -655,7 +655,7 @@ fn build_query_sql(
         let type_exists = |placeholders: &str| {
             format!(
                 "i.item_id IN (SELECT l.item_id FROM item_item_type_link l JOIN item_type t ON t.type_id = l.type_id
-                 WHERE t.name IN ({placeholders}))"
+                 WHERE t.deleted IS NULL AND t.name IN ({placeholders}))"
             )
         };
         if query.all_types {
@@ -777,11 +777,11 @@ impl ItemAttributeValueRepo for ItemAttributeValueSqliteRepo {
             let mut tx = self.pool.begin().await.map_err(RepoError::from)?;
             // UNION terminates cycles and deduplicates descendants with multiple parents.
             let ids: Vec<i64> = sqlx::query_scalar("WITH RECURSIVE d(id) AS (
-                SELECT item_id FROM item WHERE item_id = ?1 AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?2)
+                SELECT item_id FROM item WHERE item_id = ?1 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?2) AND deleted IS NULL)
                 UNION
                 SELECT l.first_item_id FROM item_item_link l JOIN d ON l.second_item_id = d.id
                 JOIN item child ON child.item_id = l.first_item_id
-                WHERE l.relationship = 'parent' AND child.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?2) AND ?3
+                WHERE l.relationship = 'parent' AND (child.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?2) AND child.deleted IS NULL) AND ?3
             ) SELECT id FROM d ORDER BY id")
                 .bind(root).bind(account_id).bind(subtree).fetch_all(&mut *tx).await.map_err(RepoError::from)?;
             for id in &ids {
@@ -825,7 +825,7 @@ impl ItemAttributeValueRepo for ItemAttributeValueSqliteRepo {
                     "SELECT a.item_id, a.key, a.value_text, a.value_num, a.value_int, a.value_date, a.value_item_id
                      FROM attribute a
                      JOIN item i ON i.item_id = a.item_id
-                     WHERE i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND a.item_id IN ({})",
+                     WHERE (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND i.deleted IS NULL) AND a.item_id IN ({})",
                     placeholders
                 );
                 let mut scalar_query = sqlx::query_as::<_, AttrScalarRow>(&scalar_sql).bind(account_id_val);
@@ -838,7 +838,7 @@ impl ItemAttributeValueRepo for ItemAttributeValueSqliteRepo {
                     "SELECT alv.item_id, alv.key, alv.ordinal, alv.value_text, alv.value_num, alv.value_int, alv.value_date, alv.value_item_id
                      FROM attribute_list_value alv
                      JOIN item i ON i.item_id = alv.item_id
-                     WHERE i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND alv.item_id IN ({})
+                     WHERE (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND i.deleted IS NULL) AND alv.item_id IN ({})
                      ORDER BY alv.item_id, alv.key, alv.ordinal",
                     placeholders
                 );
@@ -912,7 +912,7 @@ impl ItemAttributeValueRepo for ItemAttributeValueSqliteRepo {
                 let built = build_query_sql(&query, &kind_map)?;
 
                 let count_sql = format!(
-                    "SELECT COUNT(*) FROM item i WHERE i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND {}",
+                    "SELECT COUNT(*) FROM item i WHERE (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND i.deleted IS NULL) AND {}",
                     built.where_sql
                 );
                 let mut count_query = sqlx::query_scalar::<_, i64>(&count_sql).bind(account_id_val);
@@ -925,7 +925,7 @@ impl ItemAttributeValueRepo for ItemAttributeValueSqliteRepo {
                     .map_err(RepoError::from)?;
 
                 let page_sql = format!(
-                    "SELECT i.item_id FROM item i WHERE i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND {}
+                    "SELECT i.item_id FROM item i WHERE (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND i.deleted IS NULL) AND {}
                      ORDER BY {} LIMIT ? OFFSET ?",
                     built.where_sql, built.order_sql
                 );
@@ -985,7 +985,7 @@ impl ItemAttributeValueRepo for ItemAttributeValueSqliteRepo {
 
                 let mut sql = format!(
                     "SELECT DISTINCT i.item_id FROM item i
-                     WHERE i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND {}
+                     WHERE (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND i.deleted IS NULL) AND {}
                      ORDER BY i.item_id",
                     where_parts.join(" AND ")
                 );
@@ -1032,7 +1032,7 @@ impl ItemAttributeValueRepo for ItemAttributeValueSqliteRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 let exists: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM item WHERE item_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?))",
+                    "SELECT EXISTS(SELECT 1 FROM item WHERE item_id = ? AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL))",
                 )
                 .bind(item_id_val)
                 .bind(account_id_val)
@@ -1069,7 +1069,7 @@ impl ItemAttributeValueRepo for ItemAttributeValueSqliteRepo {
                 sqlx::query(
                     "UPDATE attribute SET key = ?
                      WHERE key = ? AND item_id = (
-                         SELECT item_id FROM item WHERE item_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)
+                         SELECT item_id FROM item WHERE item_id = ? AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL)
                      )",
                 )
                 .bind(&new_key)
@@ -1083,7 +1083,7 @@ impl ItemAttributeValueRepo for ItemAttributeValueSqliteRepo {
                 sqlx::query(
                     "UPDATE attribute_list_value SET key = ?
                      WHERE key = ? AND item_id = (
-                         SELECT item_id FROM item WHERE item_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?)
+                         SELECT item_id FROM item WHERE item_id = ? AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL)
                      )",
                 )
                 .bind(&new_key)
@@ -1114,7 +1114,7 @@ impl ItemAttributeValueRepo for ItemAttributeValueSqliteRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 sqlx::query(
                     "DELETE FROM attribute
-                     WHERE item_id = (SELECT item_id FROM item WHERE item_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?))
+                     WHERE item_id = (SELECT item_id FROM item WHERE item_id = ? AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL))
                      AND key = ?",
                 )
                 .bind(item_id_val)
@@ -1126,7 +1126,7 @@ impl ItemAttributeValueRepo for ItemAttributeValueSqliteRepo {
 
                 sqlx::query(
                     "DELETE FROM attribute_list_value
-                     WHERE item_id = (SELECT item_id FROM item WHERE item_id = ? AND scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?))
+                     WHERE item_id = (SELECT item_id FROM item WHERE item_id = ? AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL))
                      AND key = ?",
                 )
                 .bind(item_id_val)
