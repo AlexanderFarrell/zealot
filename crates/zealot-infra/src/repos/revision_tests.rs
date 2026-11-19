@@ -84,11 +84,11 @@ const OWNED: [(&str, &str, &str); 12] = [
     ("item_type_attribute_kind_link", "item_type", "item_type_id"),
 ];
 
-fn id(raw: i64) -> Id {
+pub(super) fn id(raw: i64) -> Id {
     Id::try_from(raw).unwrap()
 }
 
-fn account() -> Account {
+pub(super) fn account() -> Account {
     Account {
         account_id: id(1),
         username: "alexander".into(),
@@ -101,7 +101,7 @@ fn account() -> Account {
 }
 
 #[derive(Clone)]
-enum Engine {
+pub(super) enum Engine {
     Sqlite(SqlitePool),
     Postgres(PgPool),
 }
@@ -110,12 +110,12 @@ type Dump = BTreeMap<(String, i64), Vec<String>>;
 /// revision_id -> (table, row, value_after, edited_at)
 type RevisionDump = BTreeMap<i64, (String, i64, Option<String>, i64)>;
 
-fn block<T>(f: impl std::future::Future<Output = T>) -> T {
+pub(super) fn block<T>(f: impl std::future::Future<Output = T>) -> T {
     tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(f))
 }
 
 impl Engine {
-    fn exec(&self, sql: &str) {
+    pub(super) fn exec(&self, sql: &str) {
         block(async {
             match self {
                 Engine::Sqlite(pool) => sqlx::query(sql).execute(pool).await.map(|_| ()),
@@ -189,7 +189,7 @@ impl Engine {
             .collect()
     }
 
-    fn scalar(&self, sql: &str) -> i64 {
+    pub(super) fn scalar(&self, sql: &str) -> i64 {
         block(async {
             match self {
                 Engine::Sqlite(pool) => sqlx::query_scalar(sql).fetch_one(pool).await,
@@ -262,7 +262,7 @@ impl Guard {
 }
 
 #[derive(Debug, Default)]
-struct RecordingEvents(Mutex<Vec<ZealotEvent>>);
+pub(super) struct RecordingEvents(pub(super) Mutex<Vec<ZealotEvent>>);
 
 impl EventPort for RecordingEvents {
     fn emit(&self, event: ZealotEvent) {
@@ -270,7 +270,7 @@ impl EventPort for RecordingEvents {
     }
 }
 
-fn services(repos: ZealotRepos, events: Arc<RecordingEvents>) -> ZealotServices {
+pub(super) fn services(repos: ZealotRepos, events: Arc<RecordingEvents>) -> ZealotServices {
     let ports = ZealotPorts {
         media: Arc::new(MediaInMemoryPort::new()),
         password: Arc::new(BcryptPasswordPort::new()),
@@ -281,7 +281,7 @@ fn services(repos: ZealotRepos, events: Arc<RecordingEvents>) -> ZealotServices 
 }
 
 /// Values a type requires, so fixtures pass validation.
-fn required_for(types: &[&str]) -> HashMap<String, serde_json::Value> {
+pub(super) fn required_for(types: &[&str]) -> HashMap<String, serde_json::Value> {
     let mut attributes = HashMap::new();
     for t in types {
         match *t {
@@ -303,7 +303,7 @@ fn required_for(types: &[&str]) -> HashMap<String, serde_json::Value> {
     attributes
 }
 
-fn add_item(svc: &ZealotServices, title: &str, types: &[&str]) -> Id {
+pub(super) fn add_item(svc: &ZealotServices, title: &str, types: &[&str]) -> Id {
     svc.item
         .add_item(
             &AddItemDto {
@@ -320,7 +320,7 @@ fn add_item(svc: &ZealotServices, title: &str, types: &[&str]) -> Id {
         .item_id
 }
 
-fn update(item_id: Id) -> UpdateItemDto {
+pub(super) fn update(item_id: Id) -> UpdateItemDto {
     UpdateItemDto {
         item_id: i64::from(item_id),
         title: None,
@@ -766,7 +766,7 @@ fn content_revisions(repos: &ZealotRepos, item: Id) -> Vec<Revision> {
         .collect()
 }
 
-fn save(svc: &ZealotServices, item: Id, content: &str) {
+pub(super) fn save(svc: &ZealotServices, item: Id, content: &str) {
     svc.item
         .update_item(
             &item,
@@ -879,7 +879,7 @@ async fn failed_write_rolls_back(engine: Engine, repos: ZealotRepos) {
     assert!(events.0.lock().unwrap().is_empty());
 }
 
-async fn sqlite() -> (Engine, ZealotRepos) {
+pub(super) async fn sqlite() -> (Engine, ZealotRepos) {
     // Several connections, so a query that skipped the change set's
     // connection would wait on its write lock and fail the test.
     let path = std::env::temp_dir().join(format!(
@@ -910,7 +910,7 @@ fn rand_suffix() -> u128 {
         .as_nanos()
 }
 
-async fn postgres() -> (Engine, ZealotRepos, impl Drop) {
+pub(super) async fn postgres() -> (Engine, ZealotRepos, impl Drop) {
     let container = Postgres::default().with_tag("16-alpine").start().await.unwrap();
     let port = container.get_host_port_ipv4(5432).await.unwrap();
     let pool = PgPoolOptions::new()

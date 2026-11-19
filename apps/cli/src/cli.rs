@@ -162,6 +162,38 @@ pub enum Command {
     #[command(subcommand)]
     Views(ViewCmd),
 
+    /// An item's history, newest change first (its comments, blocks and entries too)
+    #[command(visible_alias = "hist")]
+    History {
+        /// Item id or title (a deleted item by id)
+        item: ItemRef,
+        /// Most recent changes to show
+        #[arg(long, short = 'n', default_value_t = 20)]
+        limit: usize,
+    },
+
+    /// Restore from a revision in `zealot history`: the whole row as it was
+    /// right after that change, or with --field only that field as it was before
+    Restore {
+        /// Revision id (the `r…` numbers in `zealot history`)
+        revision: i64,
+        /// Put back only this revision's field
+        #[arg(long)]
+        field: bool,
+    },
+
+    /// Undo everything a user changed since a time. Previews unless --apply
+    Rollback {
+        /// Username, e.g. codex
+        user: String,
+        /// YYYY-MM-DD HH:MM, YYYY-MM-DD, HH:MM (today), or RFC 3339
+        #[arg(long)]
+        since: String,
+        /// Run the rollback instead of only previewing it
+        #[arg(long)]
+        apply: bool,
+    },
+
     /// Media files
     #[command(subcommand)]
     Media(MediaCmd),

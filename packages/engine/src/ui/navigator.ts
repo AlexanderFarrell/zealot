@@ -2,7 +2,7 @@ import { DateTime } from 'luxon';
 import runner from './commands';
 import { Hotkey, CTRL_OR_META_KEY, SHIFT_KEY, ALT_KEY } from './hotkeys';
 
-export type SettingsSection = 'attributes' | 'types' | 'planner' | 'wiki' | 'data' | 'user';
+export type SettingsSection = 'attributes' | 'types' | 'planner' | 'wiki' | 'data' | 'history' | 'user';
 export type PlannerView = 'daily' | 'weekly' | 'monthly' | 'annual';
 export type TimeBlockView = 'day' | '3day' | 'week' | 'item';
 export type AppLocation =

@@ -150,3 +150,89 @@ pub fn same_value(stored: Option<&str>, value: Option<&Value>) -> bool {
 pub fn json_text(value: Option<&Value>) -> Option<String> {
     value.map(|v| v.to_string())
 }
+
+/// Tables whose rows hang off an item by `item_id`.
+pub const ITEM_CHILD_TABLES: [SyncTable; 4] = [
+    SyncTable::Comment,
+    SyncTable::TimeBlock,
+    SyncTable::StatisticEntry,
+    SyncTable::RepeatEntry,
+];
+
+/// The order to write fields back in, without `created`. A row coming back
+/// clears `deleted` first and a row going away sets it last, so the type
+/// count triggers see links change only on a live item.
+pub fn write_order(fields: &[(String, Option<Value>)]) -> Vec<(String, Option<Value>)> {
+    let mut first = Vec::new();
+    let mut middle = Vec::new();
+    let mut last = Vec::new();
+    for (field, value) in fields {
+        match field.as_str() {
+            "created" => {}
+            "deleted" if value.is_none() => first.push((field.clone(), None)),
+            "deleted" => last.push((field.clone(), value.clone())),
+            _ => middle.push((field.clone(), value.clone())),
+        }
+    }
+    first.into_iter().chain(middle).chain(last).collect()
+}
+
+/// A stored attribute value (`{"text": .., "int": ..}`) as the value columns
+/// it came from.
+pub fn value_columns(value: &Value) -> Map<String, Value> {
+    let mut columns = Map::new();
+    if let Value::Object(map) = value {
+        for (short, column) in [
+            ("text", "value_text"),
+            ("num", "value_num"),
+            ("int", "value_int"),
+            ("date", "value_date"),
+            ("item", "value_item_id"),
+        ] {
+            if let Some(v) = map.get(short) {
+                columns.insert(column.to_string(), v.clone());
+            }
+        }
+    }
+    columns
+}
+
+/// A composite field the row's own columns don't hold.
+pub enum FieldTarget<'a> {
+    Column(&'a str),
+    Types,
+    Kinds,
+    Attribute(&'a str),
+}
+
+pub fn field_target(table: SyncTable, field: &str) -> Result<FieldTarget<'_>, RepoError> {
+    let bad = || RepoError::DatabaseError {
+        err: format!("{table} has no writable field {field}"),
+    };
+    match (table, field) {
+        (SyncTable::Item, "types") => Ok(FieldTarget::Types),
+        (SyncTable::ItemType, "kinds") => Ok(FieldTarget::Kinds),
+        (SyncTable::Item, f) if f.starts_with("attr:") => Ok(FieldTarget::Attribute(&f[5..])),
+        (_, f) if is_field(table, f)
+            && f.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+        {
+            Ok(FieldTarget::Column(f))
+        }
+        _ => Err(bad()),
+    }
+}
+
+/// Revisions of the item and its child rows: the SQL condition, with the
+/// item ID bound once per table (five times).
+pub fn item_history_condition(mark: impl Fn(usize) -> String) -> String {
+    let mut parts = vec![format!("(tbl = 'item' AND row_id = {})", mark(0))];
+    for (i, table) in ITEM_CHILD_TABLES.iter().enumerate() {
+        parts.push(format!(
+            "(tbl = '{t}' AND row_id IN (SELECT {pk} FROM {t} WHERE item_id = {m}))",
+            t = table.as_str(),
+            pk = primary_key(*table),
+            m = mark(i + 1),
+        ));
+    }
+    parts.join(" OR ")
+}

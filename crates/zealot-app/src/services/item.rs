@@ -1169,6 +1169,46 @@ impl ItemService {
         Ok(())
     }
 
+    /// Rebuild what the item's fields drive (wiki, heading and external link
+    /// indexes from the body, item links from item-typed attributes) after a
+    /// restore wrote the fields back directly, then tell listeners the item
+    /// changed. A deleted item has nothing to rebuild.
+    pub fn resync_after_restore(
+        &self,
+        item_id: &Id,
+        account: &Account,
+    ) -> Result<(), ItemServiceError> {
+        let Some(item) = self.get_item_by_id(item_id, account)? else {
+            return Ok(());
+        };
+        self.sync_wiki_links_from_content(item_id, &item.content, account)?;
+        self.sync_headings(item_id, &item.content)?;
+        self.sync_external_links(item_id, &item.content)?;
+        self.sync_item_links_from_attributes(item_id, &item.attributes, account)?;
+        let kinds = self
+            .attribute_repo
+            .get_attribute_kinds_for_user(&account.account_id)
+            .map_err(ItemServiceError::Repo)?;
+        for (key, kind) in &kinds {
+            let item_typed = matches!(
+                &kind.base_type,
+                AttributeBaseType::Scalar(AttributeBaseScalarType::Item)
+                    | AttributeBaseType::List(AttributeBaseScalarType::Item)
+            );
+            if item_typed && !item.attributes.contains_key(key.as_str()) {
+                self.item_link_repo
+                    .replace_links_by_relationship(item_id, &key.to_lowercase(), &[], account)
+                    .map_err(ItemServiceError::Repo)?;
+            }
+        }
+        self.event_port.emit(ZealotEvent::ItemUpdated {
+            account_id: account.account_id,
+            edited_at: crate::change_set::edited_at_ms(),
+            item,
+        });
+        Ok(())
+    }
+
     /// Re-syncs `item_item_link` from all item-typed attributes for every item
     /// owned by the account. Returns the number of items processed.
     pub fn rebuild_links_for_account(&self, account: &Account) -> Result<usize, ItemServiceError> {

@@ -14,8 +14,8 @@ use crate::{
     db::PgDb,
     repos::{
         revision_common::{
-            Rows, json_text, parse_json, primary_key, same_value, scope_expr,
-            strip_nulls, to_id,
+            FieldTarget, Rows, field_target, item_history_condition, json_text, parse_json,
+            primary_key, same_value, scope_expr, strip_nulls, to_id, value_columns, write_order,
         },
     },
 };
@@ -327,6 +327,203 @@ impl RevisionRepo for RevisionPostgresRepo {
             .fetch_all(&self.pool)
             .await?;
             rows.into_iter().map(to_revision).collect()
+        })
+    }
+
+    fn get(&self, revision_id: i64) -> Result<Option<Revision>, RepoError> {
+        block(async {
+            let row: Option<RevisionRow> = sqlx::query_as(&format!(
+                "SELECT {REVISION_COLUMNS} FROM revision WHERE revision_id = $1"
+            ))
+            .bind(revision_id)
+            .fetch_optional(&self.pool)
+            .await?;
+            row.map(to_revision).transpose()
+        })
+    }
+
+    fn list_for_item(&self, item_id: &Id, limit: i64) -> Result<Vec<Revision>, RepoError> {
+        let item_id = i64::from(*item_id);
+        block(async {
+            let sql = format!(
+                "SELECT {REVISION_COLUMNS} FROM revision WHERE {cond}
+                 ORDER BY edited_at DESC, change_set_id DESC, revision_id DESC LIMIT $2",
+                cond = item_history_condition(|_| "$1".to_string()),
+            );
+            let rows: Vec<RevisionRow> = sqlx::query_as(&sql)
+                .bind(item_id)
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await?;
+            rows.into_iter().map(to_revision).collect()
+        })
+    }
+
+    fn list_by_account(
+        &self,
+        account_id: &Id,
+        since_ms: i64,
+        scope_ids: &[Id],
+    ) -> Result<Vec<Revision>, RepoError> {
+        let account_id = i64::from(*account_id);
+        let scopes: Vec<i64> = scope_ids.iter().map(|id| i64::from(*id)).collect();
+        block(async {
+            let rows: Vec<RevisionRow> = sqlx::query_as(&format!(
+                "SELECT {REVISION_COLUMNS} FROM revision
+                 WHERE account_id = $1 AND edited_at >= $2 AND scope_id = ANY($3)
+                 ORDER BY edited_at, change_set_id, revision_id"
+            ))
+            .bind(account_id)
+            .bind(since_ms)
+            .bind(&scopes)
+            .fetch_all(&self.pool)
+            .await?;
+            rows.into_iter().map(to_revision).collect()
+        })
+    }
+
+    fn list_for_rows(&self, rows: &[(SyncTable, Id)]) -> Result<Vec<Revision>, RepoError> {
+        block(async {
+            let mut out = Vec::new();
+            for table in SyncTable::ALL {
+                let ids: Vec<i64> = rows
+                    .iter()
+                    .filter(|(t, _)| *t == table)
+                    .map(|(_, id)| i64::from(*id))
+                    .collect();
+                if ids.is_empty() {
+                    continue;
+                }
+                let found: Vec<RevisionRow> = sqlx::query_as(&format!(
+                    "SELECT {REVISION_COLUMNS} FROM revision WHERE tbl = $1 AND row_id = ANY($2)"
+                ))
+                .bind(table.as_str())
+                .bind(&ids)
+                .fetch_all(&self.pool)
+                .await?;
+                for row in found {
+                    out.push(to_revision(row)?);
+                }
+            }
+            out.sort_by_key(|r| (r.edited_at, r.change_set_id, r.revision_id));
+            Ok(out)
+        })
+    }
+
+    fn write_fields(
+        &self,
+        table: SyncTable,
+        row_id: &Id,
+        fields: &[(String, Option<Value>)],
+    ) -> Result<(), RepoError> {
+        let row_id = i64::from(*row_id);
+        block(async {
+            for (field, value) in write_order(fields) {
+                match field_target(table, &field)? {
+                    FieldTarget::Column(column) => {
+                        let mut record = serde_json::Map::new();
+                        record.insert(column.to_string(), value.clone().unwrap_or(Value::Null));
+                        sqlx::query(&format!(
+                            "UPDATE {t} t SET \"{column}\" = r.\"{column}\"
+                             FROM jsonb_populate_record(NULL::{t}, $1::jsonb) r
+                             WHERE t.{pk} = $2",
+                            t = table.as_str(),
+                            pk = primary_key(table),
+                        ))
+                        .bind(Value::Object(record).to_string())
+                        .bind(row_id)
+                        .execute(&self.pool)
+                        .await?;
+                    }
+                    FieldTarget::Types => {
+                        let wanted: Vec<i64> = match &value {
+                            Some(Value::Array(ids)) => ids.iter().filter_map(Value::as_i64).collect(),
+                            _ => Vec::new(),
+                        };
+                        sqlx::query(
+                            "DELETE FROM item_item_type_link WHERE item_id = $1 AND NOT (type_id = ANY($2))",
+                        )
+                        .bind(row_id)
+                        .bind(&wanted)
+                        .execute(&self.pool)
+                        .await?;
+                        sqlx::query(
+                            "INSERT INTO item_item_type_link (item_id, type_id)
+                             SELECT $1, t FROM unnest($2::bigint[]) t
+                             ON CONFLICT DO NOTHING",
+                        )
+                        .bind(row_id)
+                        .bind(&wanted)
+                        .execute(&self.pool)
+                        .await?;
+                    }
+                    FieldTarget::Kinds => {
+                        sqlx::query("DELETE FROM item_type_attribute_kind_link WHERE item_type_id = $1")
+                            .bind(row_id)
+                            .execute(&self.pool)
+                            .await?;
+                        if let Some(Value::Array(links)) = &value {
+                            for link in links {
+                                let kind_id = link.get(0).and_then(Value::as_i64);
+                                let default = link.get(1).and_then(Value::as_str);
+                                if let Some(kind_id) = kind_id {
+                                    sqlx::query(
+                                        "INSERT INTO item_type_attribute_kind_link (attribute_kind_id, item_type_id, default_value) VALUES ($1, $2, $3::jsonb)",
+                                    )
+                                    .bind(kind_id)
+                                    .bind(row_id)
+                                    .bind(default)
+                                    .execute(&self.pool)
+                                    .await?;
+                                }
+                            }
+                        }
+                    }
+                    FieldTarget::Attribute(key) => {
+                        sqlx::query("DELETE FROM attribute WHERE item_id = $1 AND key = $2")
+                            .bind(row_id)
+                            .bind(key)
+                            .execute(&self.pool)
+                            .await?;
+                        sqlx::query("DELETE FROM attribute_list_value WHERE item_id = $1 AND key = $2")
+                            .bind(row_id)
+                            .bind(key)
+                            .execute(&self.pool)
+                            .await?;
+                        match &value {
+                            None => {}
+                            Some(Value::Array(values)) => {
+                                for (ordinal, v) in values.iter().enumerate() {
+                                    sqlx::query(
+                                        "INSERT INTO attribute_list_value (item_id, key, ordinal, value_text, value_num, value_int, value_date, value_item_id)
+                                         SELECT $1, $2, $3, r.value_text, r.value_num, r.value_int, r.value_date, r.value_item_id
+                                         FROM jsonb_populate_record(NULL::attribute_list_value, $4::jsonb) r",
+                                    )
+                                    .bind(row_id)
+                                    .bind(key)
+                                    .bind(ordinal as i32)
+                                    .bind(Value::Object(value_columns(v)).to_string())
+                                    .execute(&self.pool)
+                                    .await?;
+                                }
+                            }
+                            Some(v) => {
+                                sqlx::query(
+                                    "INSERT INTO attribute (item_id, key, value_text, value_num, value_int, value_date, value_item_id)
+                                     SELECT $1, $2, r.value_text, r.value_num, r.value_int, r.value_date, r.value_item_id
+                                     FROM jsonb_populate_record(NULL::attribute, $3::jsonb) r",
+                                )
+                                .bind(row_id)
+                                .bind(key)
+                                .bind(Value::Object(value_columns(v)).to_string())
+                                .execute(&self.pool)
+                                .await?;
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
         })
     }
 }

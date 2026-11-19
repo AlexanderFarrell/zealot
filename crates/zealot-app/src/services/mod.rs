@@ -6,7 +6,7 @@ use crate::{
     repos::ZealotRepos,
     services::{
         account::AccountService, analysis::AnalysisService, attribute::AttributeService,
-        auth::AuthService, comment::CommentService, item::ItemService,
+        auth::AuthService, comment::CommentService, history::HistoryService, item::ItemService,
         item_type::{ItemTypeService, KindDefaults}, media::MediaService, planner::PlannerService, repeat::RepeatService, rule::RuleService,
         statistic::StatisticService, time_block::TimeBlockService, view::ViewService,
     },
@@ -18,6 +18,7 @@ pub mod attribute;
 pub mod auth;
 pub mod comment;
 pub mod common;
+pub mod history;
 pub mod item;
 pub mod item_type;
 pub mod media;
@@ -37,6 +38,7 @@ pub struct ZealotServices {
     pub attribute: Arc<AttributeService>,
     pub auth: Arc<AuthService>,
     pub comment: Arc<CommentService>,
+    pub history: Arc<HistoryService>,
     pub item: Arc<ItemService>,
     pub item_type: Arc<ItemTypeService>,
     pub media: Arc<MediaService>,
@@ -78,6 +80,13 @@ impl ZealotServices {
 
         let media = Arc::new(MediaService::new(&ports.media));
         let view = Arc::new(ViewService::new(&item));
+        let history = Arc::new(HistoryService::new(
+            &repos.revision,
+            &repos.scope,
+            &repos.account,
+            &item,
+            &change_sets,
+        ));
 
         Self {
             account: Arc::new(AccountService::new(&repos.account)),
@@ -91,6 +100,7 @@ impl ZealotServices {
                 &repos.session,
             )),
             comment,
+            history,
             item,
             item_type: Arc::new(
                 ItemTypeService::new(&repos.item_type)
