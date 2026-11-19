@@ -160,7 +160,10 @@ const OLD_DATA: &[&str] = &[
         VALUES (1, 'Mood', '', 'text', false, '{}')",
     "INSERT INTO time_block (item_id, date, start_min, end_min, note, account_id)
         VALUES (11, '2026-11-18', 600, 630, '', 1)",
+    "INSERT INTO api_key (api_key_id, account_id, key_hash, label) VALUES
+        (7, 1, 'h7', 'Desktop'), (8, 1, 'h8', 'Desktop'), (9, 1, 'h9', 'Ledger'), (5, 2, 'h5', 'Desktop')",
 ];
+
 
 async fn sqlite_before_0028() -> (SqlitePool, sqlx::migrate::Migrator) {
     let pool = SqlitePoolOptions::new()
@@ -246,8 +249,40 @@ async fn migration_backfills_scopes_on_sqlite() {
         .execute(&pool)
         .await
         .unwrap();
-    let newest = repos.scope.get_home_scope(&id(3)).unwrap().unwrap();
+    let new_user = repos.account.get_account_by_username("new").unwrap().unwrap();
+    let newest = repos.scope.get_home_scope(&new_user.account_id).unwrap().unwrap();
     assert_eq!((i64::from(newest.scope_id), newest.name.as_str()), (3, "new"));
+    // 0030 gave each migrated scope a rules user, an editor (Z-E17-004).
+    let rules: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT m.scope_id, a.username, m.role FROM account a
+         JOIN scope_member m ON m.account_id = a.account_id
+         WHERE a.kind = 'rules' ORDER BY m.scope_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rules,
+        vec![
+            (1, "Rules (Alexander)".into(), "editor".into()),
+            (2, "Rules (other)".into(), "editor".into()),
+        ]
+    );
+    // ...and kept every key, with device names unique per user.
+    let keys: Vec<(i64, i64, String)> =
+        sqlx::query_as("SELECT api_key_id, account_id, device FROM api_key ORDER BY api_key_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        keys,
+        vec![
+            (5, 2, "Desktop".into()),
+            (7, 1, "Desktop".into()),
+            (8, 1, "Desktop #8".into()),
+            (9, 1, "Ledger".into()),
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -308,6 +343,38 @@ async fn migration_backfills_scopes_and_widens_ids_on_postgres() {
         .execute(&pool)
         .await
         .unwrap();
-    let newest = repos.scope.get_home_scope(&id(3)).unwrap().unwrap();
+    let new_user = repos.account.get_account_by_username("new").unwrap().unwrap();
+    let newest = repos.scope.get_home_scope(&new_user.account_id).unwrap().unwrap();
     assert_eq!((i64::from(newest.scope_id), newest.name.as_str()), (3, "new"));
+    // 0030 gave each migrated scope a rules user, an editor (Z-E17-004).
+    let rules: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT m.scope_id, a.username, m.role FROM account a
+         JOIN scope_member m ON m.account_id = a.account_id
+         WHERE a.kind = 'rules' ORDER BY m.scope_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rules,
+        vec![
+            (1, "Rules (Alexander)".into(), "editor".into()),
+            (2, "Rules (other)".into(), "editor".into()),
+        ]
+    );
+    // ...and kept every key, with device names unique per user.
+    let keys: Vec<(i64, i64, String)> =
+        sqlx::query_as("SELECT api_key_id, account_id, device FROM api_key ORDER BY api_key_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        keys,
+        vec![
+            (5, 2, "Desktop".into()),
+            (7, 1, "Desktop".into()),
+            (8, 1, "Desktop #8".into()),
+            (9, 1, "Ledger".into()),
+        ]
+    );
 }

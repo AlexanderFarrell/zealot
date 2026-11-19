@@ -42,6 +42,27 @@ struct Frame {
     depth: u32,
 }
 
+tokio::task_local! {
+    /// The device of the request being served, set by the HTTP layer once it
+    /// knows the caller's key.
+    static REQUEST_DEVICE: RefCell<Option<String>>;
+}
+
+/// Serve `fut` with a slot for its device; [`set_request_device`] fills it.
+pub async fn with_request_device<F: std::future::Future>(fut: F) -> F::Output {
+    REQUEST_DEVICE.scope(RefCell::new(None), fut).await
+}
+
+/// Record the device of the request being served. Outside a request, a no-op.
+pub fn set_request_device(device: Option<String>) {
+    let _ = REQUEST_DEVICE.try_with(|slot| *slot.borrow_mut() = device);
+}
+
+/// The device of the request being served, if known.
+pub fn current_device() -> Option<String> {
+    REQUEST_DEVICE.try_with(|slot| slot.borrow().clone()).ok().flatten()
+}
+
 thread_local! {
     static FRAME: RefCell<Option<Frame>> = const { RefCell::new(None) };
 }
@@ -123,12 +144,13 @@ impl ChangeSets {
         self.repo.as_ref()
     }
 
-    /// Run `f` as one change set by `account`.
+    /// Run `f` as one change set by `account`, on the device of the request
+    /// being served.
     pub fn run<T, E>(&self, account: &Account, f: impl FnOnce() -> Result<T, E>) -> Result<T, E>
     where
         E: From<RepoError>,
     {
-        self.run_as(account.account_id, None, f)
+        self.run_as(account.account_id, current_device(), f)
     }
 
     /// Run `f` as one change set by this user on this device.

@@ -6,6 +6,7 @@ import { WikiSettingsScreen } from './wiki_settings_screen';
 import { DataSettingsScreen } from './data_settings_screen';
 import { UserSettingsScreen } from './user_settings_screen';
 import { HistorySettingsScreen } from './history_settings_screen';
+import { DevicesSettingsScreen } from './devices_settings_screen';
 
 export class SettingsScreen extends BaseElementEmpty {
     private section: SettingsSection = 'attributes';
@@ -31,6 +32,7 @@ export class SettingsScreen extends BaseElementEmpty {
             { key: 'wiki', label: 'Wiki' },
             { key: 'data', label: 'Data' },
             { key: 'history', label: 'History' },
+            { key: 'devices', label: 'Devices' },
             { key: 'user', label: 'User' },
         ];
 
@@ -60,6 +62,8 @@ export class SettingsScreen extends BaseElementEmpty {
             body.appendChild(new DataSettingsScreen());
         } else if (this.section === 'history') {
             body.appendChild(new HistorySettingsScreen());
+        } else if (this.section === 'devices') {
+            body.appendChild(new DevicesSettingsScreen());
         } else if (this.section === 'user') {
             body.appendChild(new UserSettingsScreen());
         }
@@ -76,7 +80,7 @@ export class SettingsScreen extends BaseElementEmpty {
     }
 
     private isSettingsSection(section: string): section is SettingsSection {
-        return ['attributes', 'types', 'planner', 'wiki', 'data', 'history', 'user'].includes(section);
+        return ['attributes', 'types', 'planner', 'wiki', 'data', 'history', 'devices', 'user'].includes(section);
     }
 }
 

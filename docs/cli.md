@@ -172,6 +172,19 @@ zealot media put diagram.png screenshots
 zealot media get screenshots/diagram.png -o /tmp/d.png
 ```
 
+### Agents and devices
+
+```bash
+zealot agent add codex                    # an agent user, editor of your notebook
+zealot device issue laptop --user codex   # a key for codex on the laptop (shown once)
+zealot device ls                          # every key: user, device, last used
+zealot device revoke 41                   # stops working at once
+zealot history 1234                       # shows who, and on which device
+```
+
+A key is one user on one device. Issuing again for the same user and device replaces the old
+key. Settings → Devices does the same in the app.
+
 ---
 
 ### Statistics
@@ -252,4 +265,5 @@ documented inline. Top-level commands:
 
 `login` `logout` `status` · `item` `view` `add` `search` `filter` ·
 `day` `week` `month` `year` · `habit` `block` `comment` `journal` ·
-`type` `attr` `rule` `media` · `api` `tui` `completions`
+`type` `attr` `rule` `media` · `history` `restore` `rollback` · `agent` `device` ·
+`api` `tui` `completions`

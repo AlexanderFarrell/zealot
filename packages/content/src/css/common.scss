@@ -846,7 +846,8 @@ assign-type-modal {
   z-index: 1100;
 }
 
-command-palette-modal {
+command-palette-modal,
+history-modal {
   z-index: 1100;
 }
 
@@ -1931,4 +1932,18 @@ desktop-dock-host {
 
 .history-rollback-apply {
   width: auto;
+}
+
+/* Settings → Devices (Z-E17-004) */
+.devices-kind {
+  font-size: 11px;
+  padding: 0 0.35rem;
+  border-radius: 4px;
+  background: var(--bg-4);
+  color: var(--fg-1);
+}
+
+.devices-agents {
+  margin: 0.25rem 0 0.5rem;
+  padding-left: 1.25rem;
 }

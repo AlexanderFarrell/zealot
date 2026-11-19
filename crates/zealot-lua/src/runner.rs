@@ -66,14 +66,23 @@ impl LuaRuleRunner {
         context: &RuleContext,
         output_buf: Arc<Mutex<Vec<String>>>,
     ) -> mlua::Result<()> {
-        use crate::bindings::setup_zealot_globals;
+        use crate::bindings::setup_zealot_globals_as;
         use crate::sandbox::{execute_script, new_sandbox};
 
+        // Rules write as their scope's rules user (Design §6).
+        let writer = match self.repos.account.rules_user(&rule.scope_id) {
+            Ok(rules_user) => rules_user,
+            Err(e) => {
+                tracing::warn!(rule_id = ?rule.rule_id, %e, "rules user lookup failed");
+                rule.account_id
+            }
+        };
         let lua = new_sandbox()?;
-        setup_zealot_globals(
+        setup_zealot_globals_as(
             &lua,
             context,
             self.services.clone(),
+            writer,
             rule.account_id,
             output_buf,
         )?;

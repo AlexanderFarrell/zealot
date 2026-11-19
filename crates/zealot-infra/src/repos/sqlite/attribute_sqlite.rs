@@ -393,7 +393,7 @@ impl AttributeRepo for AttributeSqliteRepo {
                      SET description = ?3, base_type = ?4, config = ?5, deleted = NULL
                      WHERE kind_id = (SELECT kind_id FROM attribute_kind
                                       WHERE key = ?2 AND deleted IS NOT NULL
-                                        AND scope_id = (SELECT scope_id FROM scope_member WHERE account_id = ?1 AND role = 'owner' ORDER BY scope_id LIMIT 1)
+                                        AND scope_id = (SELECT scope_id FROM scope_member WHERE account_id = ?1 AND role IN ('owner', 'editor') ORDER BY role = 'owner' DESC, scope_id LIMIT 1)
                                       ORDER BY kind_id DESC LIMIT 1)
                      RETURNING kind_id, account_id, key, description, base_type, config, is_system",
                 )
@@ -410,7 +410,7 @@ impl AttributeRepo for AttributeSqliteRepo {
                 }
                 sqlx::query_as::<_, AttributeKindRow>(
                     "INSERT INTO attribute_kind (account_id, key, description, base_type, config, is_system, scope_id)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 0, (SELECT scope_id FROM scope_member WHERE account_id = ?1 AND role = 'owner' ORDER BY scope_id LIMIT 1))
+                     VALUES (?1, ?2, ?3, ?4, ?5, 0, (SELECT scope_id FROM scope_member WHERE account_id = ?1 AND role IN ('owner', 'editor') ORDER BY role = 'owner' DESC, scope_id LIMIT 1))
                      RETURNING kind_id, account_id, key, description, base_type, config, is_system",
                 )
                 .bind(account_id_val)
@@ -540,7 +540,7 @@ impl AttributeRepo for AttributeSqliteRepo {
                 let id: Option<i64> = sqlx::query_scalar(
                     "SELECT kind_id FROM attribute_kind
                      WHERE key = ?2 AND deleted IS NOT NULL
-                       AND scope_id = (SELECT scope_id FROM scope_member WHERE account_id = ?1 AND role = 'owner' ORDER BY scope_id LIMIT 1)
+                       AND scope_id = (SELECT scope_id FROM scope_member WHERE account_id = ?1 AND role IN ('owner', 'editor') ORDER BY role = 'owner' DESC, scope_id LIMIT 1)
                      ORDER BY kind_id DESC LIMIT 1",
                 )
                 .bind(account_id_val)

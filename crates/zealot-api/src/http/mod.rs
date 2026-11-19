@@ -71,6 +71,7 @@ fn build_router(state: AppState) -> Router {
         .nest("/statistic", statistic::routes(state.clone()))
         .nest("/time_block", time_block::routes(state.clone()))
         .nest("/view", view::routes(state.clone()))
+        .layer(axum::middleware::from_fn(middleware::request_device_scope))
         .layer(cors)
         .layer(
             TraceLayer::new_for_http()

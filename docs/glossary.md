@@ -12,7 +12,7 @@ A styled callout block in ZealotScript, created with `:::kind … :::` fenced sy
 
 ### API key
 
-A secret token used to authenticate HTTP requests to the Zealot backend, replacing session cookies for scripted or programmatic access. Generated in account settings or via `POST /auth/api_key`. See [HTTP API — Authentication](./http-api.md#authentication).
+A secret token used to authenticate HTTP requests to the Zealot backend, replacing session cookies for scripted or programmatic access. Each key is one user on one device; Settings → Devices lists them with when each was last used, and revokes them. Made at sign-in (`POST /auth/api_key`), in Settings → Devices, or with `zealot device issue`. See [HTTP API — Authentication](./http-api.md#authentication).
 
 ### attribute
 

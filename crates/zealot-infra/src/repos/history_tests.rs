@@ -152,13 +152,8 @@ async fn agent_deletes_and_creates(engine: Engine, repos: ZealotRepos) {
     let since = tick();
 
     svc.item.delete_item(&doomed, &codex).unwrap();
-    // An agent has no home scope yet, so new items have nowhere to land
-    // (Z-E17-004 gives agents a write scope). Owning the scope for a moment
-    // stands in for that.
-    let scope = repos.scope.get_home_scope(&id(1)).unwrap().unwrap();
-    repos.scope.set_member(&scope.scope_id, &id(2), ScopeRole::Owner).unwrap();
+    // An editor's new items land in the scope it edits (Z-E17-004).
     let spam = add_item_as(&svc, "Spam", &codex);
-    repos.scope.set_member(&scope.scope_id, &id(2), ScopeRole::Editor).unwrap();
     svc.item
         .update_item(
             &mixed,
