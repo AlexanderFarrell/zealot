@@ -149,8 +149,8 @@ impl TimeBlockRepo for TimeBlockSqliteRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 let row = sqlx::query_as::<_, TimeBlockRow>(
-                    "INSERT INTO time_block (item_id, date, start_min, end_min, note, account_id, scope_id)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT scope_id FROM item WHERE item_id = ?1 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?6) AND deleted IS NULL)))
+                    "INSERT INTO time_block (block_id, item_id, date, start_min, end_min, note, account_id, scope_id)
+                     VALUES ((SELECT next_id FROM id_counter WHERE end_id IS NULL OR next_id < end_id), ?1, ?2, ?3, ?4, ?5, ?6, (SELECT scope_id FROM item WHERE item_id = ?1 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?6) AND deleted IS NULL)))
                      RETURNING block_id, item_id, date, start_min, end_min, note",
                 )
                 .bind(item_id)

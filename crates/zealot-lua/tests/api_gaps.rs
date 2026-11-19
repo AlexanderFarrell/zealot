@@ -161,7 +161,7 @@ async fn habits_entries_and_stats() {
         ("2020-01-04", "Complete"),
     ] {
         sqlx::query(
-            "INSERT INTO repeat_entry (item_id, date, status, comment) SELECT item_id, ?, ?, 'c' FROM item WHERE title = 'Run'",
+            "INSERT INTO repeat_entry (repeat_id, item_id, date, status, comment) SELECT (SELECT next_id FROM id_counter WHERE end_id IS NULL OR next_id < end_id), item_id, ?, ?, 'c' FROM item WHERE title = 'Run'",
         )
         .bind(date)
         .bind(status)
@@ -207,7 +207,7 @@ async fn time_blocks_by_range_and_item() {
         ("2026-10-10", 600, 660),
     ] {
         sqlx::query(
-            "INSERT INTO time_block (item_id, date, start_min, end_min, note, account_id) VALUES (?, ?, ?, ?, 'n', 1)",
+            "INSERT INTO time_block (block_id, item_id, date, start_min, end_min, note, account_id) VALUES ((SELECT next_id FROM id_counter WHERE end_id IS NULL OR next_id < end_id), ?, ?, ?, ?, 'n', 1)",
         )
         .bind(item_id.parse::<i64>().unwrap())
         .bind(date)

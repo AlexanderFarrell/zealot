@@ -8,7 +8,7 @@ use crate::{
         account::AccountService, analysis::AnalysisService, attribute::AttributeService,
         auth::AuthService, comment::CommentService, history::HistoryService, item::ItemService,
         item_type::{ItemTypeService, KindDefaults}, media::MediaService, planner::PlannerService, repeat::RepeatService, rule::RuleService,
-        statistic::StatisticService, time_block::TimeBlockService, view::ViewService,
+        statistic::StatisticService, sync::SyncService, time_block::TimeBlockService, view::ViewService,
     },
 };
 
@@ -28,6 +28,7 @@ pub mod repeat;
 pub mod rule;
 pub mod scope;
 pub mod statistic;
+pub mod sync;
 pub mod time_block;
 pub mod view;
 
@@ -46,6 +47,7 @@ pub struct ZealotServices {
     pub repeat: Arc<RepeatService>,
     pub rule: Arc<RuleService>,
     pub statistic: Arc<StatisticService>,
+    pub sync: Arc<SyncService>,
     pub time_block: Arc<TimeBlockService>,
     pub view: Arc<ViewService>,
     pub change_sets: Arc<ChangeSets>,
@@ -112,6 +114,7 @@ impl ZealotServices {
             repeat,
             rule,
             statistic,
+            sync: Arc::new(SyncService::new(&repos.sync)),
             time_block,
             view,
             change_sets,

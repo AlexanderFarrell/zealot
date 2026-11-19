@@ -5,7 +5,7 @@ use crate::repos::{
     item_attribute_value::ItemAttributeValueRepo, item_external_link::ItemExternalLinkRepo,
     item_heading::ItemHeadingRepo, item_link::ItemLinkRepo, item_type::ItemTypeRepo,
     item_view::ItemViewRepo, meta::MetaRepo, repeat::RepeatRepo, revision::RevisionRepo, rule::RuleRepo, scope::ScopeRepo,
-    session::SessionRepo, statistic::StatisticRepo, time_block::TimeBlockRepo,
+    session::SessionRepo, statistic::StatisticRepo, sync::SyncRepo, time_block::TimeBlockRepo,
 };
 
 pub mod account;
@@ -26,6 +26,7 @@ pub mod rule;
 pub mod scope;
 pub mod session;
 pub mod statistic;
+pub mod sync;
 pub mod time_block;
 
 #[derive(Debug, Clone)]
@@ -48,5 +49,6 @@ pub struct ZealotRepos {
     pub scope: Arc<dyn ScopeRepo>,
     pub session: Arc<dyn SessionRepo>,
     pub statistic: Arc<dyn StatisticRepo>,
+    pub sync: Arc<dyn SyncRepo>,
     pub time_block: Arc<dyn TimeBlockRepo>,
 }

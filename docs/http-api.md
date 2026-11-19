@@ -322,6 +322,25 @@ revisions carry the rule's ID.
 
 ---
 
+### Sync — `/sync`
+
+Sync v2 between a replica and its hub. Every synced row takes its ID from one counter on the hub, so an ID means the same row on every copy. A replica takes its IDs from leases.
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/sync/lease` | Issue a lease of 10,000 IDs to the calling key's device |
+| `GET` | `/sync/counter` | This server's role and where its next ID comes from |
+
+**POST /sync/lease** needs an API key, because a lease goes to that key's device; a browser session gets `400`. A replica answers `409`: only the hub issues leases. Concurrent requests never get overlapping blocks. IDs run from `start_id` up to, not including, `end_id`.
+
+```json
+{ "lease_id": 3, "start_id": 40001, "end_id": 50001, "device": "laptop" }
+```
+
+**GET /sync/counter** returns `{ "role": "hub" | "replica", "next_id", "end_id", "remaining" }`. On the hub, `end_id` and `remaining` are `null` because its counter has no end. On a replica, `remaining` counts the IDs left in the active lease and in queued leases.
+
+---
+
 ### Items — `/item`
 
 All endpoints require authentication.

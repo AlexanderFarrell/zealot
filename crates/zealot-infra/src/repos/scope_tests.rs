@@ -332,7 +332,7 @@ async fn migration_backfills_scopes_and_widens_ids_on_postgres() {
     assert_eq!(counts, vec![(1, 500, 2)]);
 
     // IDs above 32 bits now work end to end.
-    sqlx::query("SELECT setval('item_item_id_seq', 5000000000)").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE id_counter SET next_id = 5000000001").execute(&pool).await.unwrap();
     let repos = get_postgres_repos(pool.clone());
     let big = add(&repos, 1, "Big");
     assert_eq!(i64::from(big), 5_000_000_001);

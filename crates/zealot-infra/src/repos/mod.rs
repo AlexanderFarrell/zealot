@@ -16,10 +16,13 @@ pub mod mysql;
 pub mod postgres;
 pub(crate) mod account_common;
 pub(crate) mod revision_common;
+pub(crate) mod sync_common;
 pub mod sqlite;
 
 #[cfg(test)]
 mod archive_tests;
+#[cfg(test)]
+mod id_lease_tests;
 #[cfg(test)]
 mod statement_cache_tests;
 #[cfg(test)]

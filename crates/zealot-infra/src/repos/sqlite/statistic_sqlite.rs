@@ -133,7 +133,7 @@ impl StatisticRepo for StatisticSqliteRepo {
         let occurred_at = occurred_at.timestamp();
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
-            let row = sqlx::query_as::<_, StatisticRow>("INSERT INTO statistic_entry (item_id, account_id, value, occurred_at, related_item_id, comment, scope_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT scope_id FROM item WHERE item_id = ?1 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?2) AND deleted IS NULL))) RETURNING statistic_entry_id, item_id, value, occurred_at, related_item_id, comment, created_at, updated_at")
+            let row = sqlx::query_as::<_, StatisticRow>("INSERT INTO statistic_entry (statistic_entry_id, item_id, account_id, value, occurred_at, related_item_id, comment, scope_id) VALUES ((SELECT next_id FROM id_counter WHERE end_id IS NULL OR next_id < end_id), ?1, ?2, ?3, ?4, ?5, ?6, (SELECT scope_id FROM item WHERE item_id = ?1 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?2) AND deleted IS NULL))) RETURNING statistic_entry_id, item_id, value, occurred_at, related_item_id, comment, created_at, updated_at")
                 .bind(item_id).bind(account_id).bind(value).bind(occurred_at).bind(related).bind(comment).fetch_one(&pool).await?;
             to_core(row)
         })

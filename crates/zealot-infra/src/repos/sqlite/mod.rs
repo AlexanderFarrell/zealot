@@ -32,6 +32,7 @@ pub mod rule_sqlite;
 pub mod scope_sqlite;
 pub mod session_sqlite;
 pub mod statistic_sqlite;
+pub mod sync_sqlite;
 pub mod time_block_sqlite;
 
 pub fn get_sqlite_repos(pool: sqlx::SqlitePool) -> ZealotRepos {
@@ -53,6 +54,7 @@ pub fn get_sqlite_repos(pool: sqlx::SqlitePool) -> ZealotRepos {
         rule: Arc::new(RuleSqliteRepo::new(pool.clone())),
         scope: Arc::new(ScopeSqliteRepo::new(pool.clone())),
         session: Arc::new(SessionSqliteRepo::new(pool.clone())),
+        sync: Arc::new(sync_sqlite::SyncSqliteRepo::new(pool.clone())),
         statistic: Arc::new(StatisticSqliteRepo::new(pool.clone())),
         time_block: Arc::new(TimeBlockSqliteRepo::new(pool.clone())),
     }

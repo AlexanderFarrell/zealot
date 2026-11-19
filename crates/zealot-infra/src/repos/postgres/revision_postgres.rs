@@ -50,9 +50,11 @@ type RevisionRow = (
     i64,
     String,
     bool,
+    Option<i64>,
+    Option<i64>,
 );
 
-const REVISION_COLUMNS: &str = "revision_id, change_set_id, scope_id, tbl, row_id, field, value_before, value_after, account_id, device, rule_id, edited_at, state, session_open";
+const REVISION_COLUMNS: &str = "revision_id, change_set_id, scope_id, tbl, row_id, field, value_before, value_after, account_id, device, rule_id, edited_at, state, session_open, base_seq, hub_seq";
 
 fn to_revision(row: RevisionRow) -> Result<Revision, RepoError> {
     let parse = |text: Option<String>| text.as_deref().map(parse_json).transpose();
@@ -71,6 +73,8 @@ fn to_revision(row: RevisionRow) -> Result<Revision, RepoError> {
         edited_at: row.11,
         state: row.12,
         session_open: row.13,
+        base_seq: row.14,
+        hub_seq: row.15,
     })
 }
 
@@ -78,6 +82,14 @@ fn to_revision(row: RevisionRow) -> Result<Revision, RepoError> {
 const VALUE_JSON: &str = "jsonb_build_object('text', value_text, 'num', value_num, 'int', value_int, 'date', value_date, 'item', value_item_id)::text";
 
 impl RevisionPostgresRepo {
+    /// The scope's next hub number (on the hub).
+    async fn next_seq(&self, scope_id: Id) -> Result<i64, RepoError> {
+        Ok(sqlx::query_scalar("UPDATE scope SET seq = seq + 1 WHERE scope_id = $1 RETURNING seq")
+            .bind(i64::from(scope_id))
+            .fetch_one(&self.pool)
+            .await?)
+    }
+
     async fn snapshot_ids(
         &self,
         table: SyncTable,
@@ -195,16 +207,35 @@ impl RevisionRepo for RevisionPostgresRepo {
                 sqlx::query_scalar("SELECT nextval('revision_change_set_seq')")
                     .fetch_one(&self.pool)
                     .await?;
+            // The hub accepts its own edits at once and numbers them; a
+            // replica keeps them pending until they're pushed.
+            let hub: bool = sqlx::query_scalar("SELECT role = 'hub' FROM id_counter WHERE id = 1")
+                .fetch_one(&self.pool)
+                .await?;
+            let local_state = if hub { "accepted" } else { "pending" };
+            let mut bases: HashMap<i64, i64> = HashMap::new();
+            for draft in drafts {
+                let scope_id = i64::from(draft.scope_id);
+                if let std::collections::hash_map::Entry::Vacant(base) = bases.entry(scope_id) {
+                    base.insert(
+                        sqlx::query_scalar("SELECT seq FROM scope WHERE scope_id = $1")
+                            .bind(scope_id)
+                            .fetch_one(&self.pool)
+                            .await?,
+                    );
+                }
+            }
             for draft in drafts {
                 let row_id = i64::from(draft.row_id);
                 let table = draft.table.as_str();
                 let lifecycle = LIFECYCLE_FIELDS.contains(&draft.field.as_str());
+                let base_seq = bases[&i64::from(draft.scope_id)];
                 if !lifecycle {
                     // Fold into the field's open revision from the same session.
                     let open: Option<(i64, Option<String>)> = sqlx::query_as(
                         "SELECT revision_id, value_before FROM revision
                          WHERE revision_id = (SELECT MAX(revision_id) FROM revision WHERE tbl = $1 AND row_id = $2 AND field = $3)
-                           AND session_open AND state = 'pending'
+                           AND session_open AND state = $9
                            AND account_id = $4 AND device IS NOT DISTINCT FROM $5 AND rule_id IS NOT DISTINCT FROM $6
                            AND $7 - edited_at < $8",
                     )
@@ -216,22 +247,27 @@ impl RevisionRepo for RevisionPostgresRepo {
                     .bind(rule_id)
                     .bind(meta.edited_at)
                     .bind(session_idle_ms)
+                    .bind(local_state)
                     .fetch_optional(&self.pool)
                     .await?;
                     if let Some((revision_id, before)) = open {
-                        if same_value(before.as_deref(), draft.after.as_ref()) {
+                        if !hub && same_value(before.as_deref(), draft.after.as_ref()) {
                             // Back where the session started: no change left.
+                            // (On the hub, replicas may have pulled it, so it
+                            // stays, with a new number.)
                             sqlx::query("DELETE FROM revision WHERE revision_id = $1")
                                 .bind(revision_id)
                                 .execute(&self.pool)
                                 .await?;
                         } else {
+                            let hub_seq = if hub { Some(self.next_seq(draft.scope_id).await?) } else { None };
                             sqlx::query(
-                                "UPDATE revision SET value_after = $1, edited_at = $2, change_set_id = $3 WHERE revision_id = $4",
+                                "UPDATE revision SET value_after = $1, edited_at = $2, change_set_id = $3, hub_seq = $4 WHERE revision_id = $5",
                             )
                             .bind(json_text(draft.after.as_ref()))
                             .bind(meta.edited_at)
                             .bind(change_set_id)
+                            .bind(hub_seq)
                             .bind(revision_id)
                             .execute(&self.pool)
                             .await?;
@@ -239,9 +275,10 @@ impl RevisionRepo for RevisionPostgresRepo {
                         continue;
                     }
                 }
+                let hub_seq = if hub { Some(self.next_seq(draft.scope_id).await?) } else { None };
                 sqlx::query(
-                    "INSERT INTO revision (change_set_id, scope_id, tbl, row_id, field, value_before, value_after, account_id, device, rule_id, edited_at, session_open)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+                    "INSERT INTO revision (change_set_id, scope_id, tbl, row_id, field, value_before, value_after, account_id, device, rule_id, edited_at, session_open, state, base_seq, hub_seq)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
                 )
                 .bind(change_set_id)
                 .bind(i64::from(draft.scope_id))
@@ -255,6 +292,9 @@ impl RevisionRepo for RevisionPostgresRepo {
                 .bind(rule_id)
                 .bind(meta.edited_at)
                 .bind(!lifecycle)
+                .bind(local_state)
+                .bind(base_seq)
+                .bind(hub_seq)
                 .execute(&self.pool)
                 .await?;
             }
@@ -339,6 +379,28 @@ impl RevisionRepo for RevisionPostgresRepo {
             .fetch_optional(&self.pool)
             .await?;
             row.map(to_revision).transpose()
+        })
+    }
+
+    fn list_accepted_after(
+        &self,
+        scope_id: &Id,
+        after_seq: i64,
+        limit: i64,
+    ) -> Result<Vec<Revision>, RepoError> {
+        let scope_id = i64::from(*scope_id);
+        block(async {
+            let rows: Vec<RevisionRow> = sqlx::query_as(&format!(
+                "SELECT {REVISION_COLUMNS} FROM revision
+                 WHERE scope_id = $1 AND state = 'accepted' AND hub_seq > $2
+                 ORDER BY hub_seq LIMIT $3"
+            ))
+            .bind(scope_id)
+            .bind(after_seq)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?;
+            rows.into_iter().map(to_revision).collect()
         })
     }
 
