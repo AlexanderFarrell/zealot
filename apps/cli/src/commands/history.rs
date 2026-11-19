@@ -8,14 +8,14 @@ use crate::args::ItemRef;
 use crate::context::Ctx;
 use crate::output::{bold, cyan, dim, green, print_json, red, yellow};
 
-fn local_time(ms: i64) -> String {
+pub(crate) fn local_time(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms)
         .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
         .unwrap_or_default()
 }
 
 /// A field value on one line, cut to fit.
-fn short(value: &Value) -> String {
+pub(crate) fn short(value: &Value) -> String {
     let text = match value {
         Value::Null => return dim("∅"),
         Value::String(s) => s.replace('\n', "⏎ "),

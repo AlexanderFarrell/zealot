@@ -159,4 +159,12 @@ impl SyncRepo for SyncPostgresRepo {
                 .collect())
         })
     }
+
+    fn list_scope_ids(&self) -> Result<Vec<i64>, RepoError> {
+        block(async {
+            Ok(sqlx::query_scalar("SELECT scope_id::bigint FROM scope ORDER BY scope_id")
+                .fetch_all(&self.pool)
+                .await?)
+        })
+    }
 }

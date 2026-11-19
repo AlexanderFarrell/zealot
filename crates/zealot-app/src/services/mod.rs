@@ -90,6 +90,14 @@ impl ZealotServices {
             &change_sets,
         ));
 
+        let sync = Arc::new(SyncService::new(&repos.sync).with_sync(
+            &repos.revision,
+            &repos.scope,
+            &repos.account,
+            &item,
+            &change_sets,
+        ));
+
         Self {
             account: Arc::new(AccountService::new(&repos.account)),
             analysis: Arc::new(AnalysisService::new(&repos.item, &repos.item_view)),
@@ -114,7 +122,7 @@ impl ZealotServices {
             repeat,
             rule,
             statistic,
-            sync: Arc::new(SyncService::new(&repos.sync)),
+            sync,
             time_block,
             view,
             change_sets,

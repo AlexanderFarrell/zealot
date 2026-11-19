@@ -35,6 +35,9 @@ pub const SESSION_IDLE_MS: i64 = 5 * 60 * 1000;
 
 struct Frame {
     meta: ChangeMeta,
+    /// Whether the change set records revisions of its own. A replica
+    /// applying revisions it pulled stores those instead.
+    record: bool,
     /// Rows in the order first touched, with their state before the change set.
     touched: Vec<(SyncTable, Id)>,
     before: HashMap<(SyncTable, Id), Option<RowSnapshot>>,
@@ -60,7 +63,10 @@ pub fn set_request_device(device: Option<String>) {
 
 /// The device of the request being served, if known.
 pub fn current_device() -> Option<String> {
-    REQUEST_DEVICE.try_with(|slot| slot.borrow().clone()).ok().flatten()
+    REQUEST_DEVICE
+        .try_with(|slot| slot.borrow().clone())
+        .ok()
+        .flatten()
 }
 
 thread_local! {
@@ -75,12 +81,26 @@ pub fn now_ms() -> i64 {
 /// The open change set's edit time, or now when none is open. Events use it
 /// so a rule sees when the edit was made, not when it ran.
 pub fn edited_at_ms() -> i64 {
-    FRAME.with(|f| f.borrow().as_ref().map(|f| f.meta.edited_at)).unwrap_or_else(now_ms)
+    FRAME
+        .with(|f| f.borrow().as_ref().map(|f| f.meta.edited_at))
+        .unwrap_or_else(now_ms)
 }
 
 /// Whether a change set is open on this thread.
 pub fn is_open() -> bool {
     FRAME.with(|f| f.borrow().is_some())
+}
+
+/// How [`ChangeSets::run_with`] runs a change set.
+#[derive(Debug, Clone)]
+pub struct ChangeOptions {
+    pub account_id: Id,
+    pub device: Option<String>,
+    /// When the edit was made; `None` for now. A set time also keeps the
+    /// change set from folding into an open editing session.
+    pub edited_at: Option<i64>,
+    /// Whether to record revisions from the rows' changes.
+    pub record: bool,
 }
 
 #[derive(Clone)]
@@ -163,6 +183,34 @@ impl ChangeSets {
     where
         E: From<RepoError>,
     {
+        self.run_with(
+            ChangeOptions {
+                account_id,
+                device,
+                edited_at: None,
+                record: true,
+            },
+            f,
+        )
+    }
+
+    /// Run `f` as one change set with these options. Sync uses it: the hub
+    /// applies a pushed change as its author at the edit's time, and a
+    /// replica applies what it pulled without recording revisions of its own.
+    pub fn run_with<T, E>(
+        &self,
+        options: ChangeOptions,
+        f: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        E: From<RepoError>,
+    {
+        let ChangeOptions {
+            account_id,
+            device,
+            edited_at,
+            record,
+        } = options;
         let Some(repo) = self.repo.as_ref() else {
             return f();
         };
@@ -193,8 +241,11 @@ impl ChangeSets {
                     account_id,
                     device,
                     rule_id: current_rule_id(),
-                    edited_at: now_ms(),
+                    edited_at: edited_at.unwrap_or_else(now_ms),
+                    // An applied sync change is its own step in history.
+                    fold: edited_at.is_none(),
                 },
+                record,
                 touched: Vec::new(),
                 before: HashMap::new(),
                 events: Vec::new(),
@@ -207,7 +258,9 @@ impl ChangeSets {
         };
 
         let result = f();
-        let frame = FRAME.with(|f| f.borrow_mut().take()).expect("change set frame");
+        let frame = FRAME
+            .with(|f| f.borrow_mut().take())
+            .expect("change set frame");
         unwind.armed = false;
 
         let value = match result {
@@ -217,7 +270,9 @@ impl ChangeSets {
                 return Err(err);
             }
         };
-        if let Err(err) = self.finish(repo, &frame) {
+        if frame.record
+            && let Err(err) = self.finish(repo, &frame)
+        {
             let _ = repo.end(false);
             return Err(err.into());
         }
@@ -366,7 +421,8 @@ pub fn diff(
             }
         }
         (Some(before), Some(after)) => {
-            let mut fields: Vec<&String> = before.fields.keys().chain(after.fields.keys()).collect();
+            let mut fields: Vec<&String> =
+                before.fields.keys().chain(after.fields.keys()).collect();
             fields.sort();
             fields.dedup();
             for field in fields {
@@ -414,13 +470,19 @@ mod tests {
     fn snap(fields: &[(&str, Value)]) -> RowSnapshot {
         RowSnapshot {
             scope_id: id(1),
-            fields: fields.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+            fields: fields
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
         }
     }
 
     #[test]
     fn create_records_created_and_each_field() {
-        let after = snap(&[("title", json!("A")), ("attr:Status", json!({"text": "To Do"}))]);
+        let after = snap(&[
+            ("title", json!("A")),
+            ("attr:Status", json!({"text": "To Do"})),
+        ]);
         let drafts = diff(SyncTable::Item, id(5), None, Some(&after), 0);
         let fields: Vec<_> = drafts.iter().map(|d| d.field.as_str()).collect();
         assert_eq!(fields, ["created", "attr:Status", "title"]);
@@ -430,7 +492,11 @@ mod tests {
     #[test]
     fn update_records_only_changed_fields() {
         let before = snap(&[("title", json!("A")), ("content", json!("x"))]);
-        let after = snap(&[("title", json!("A")), ("content", json!("y")), ("deleted", json!(9))]);
+        let after = snap(&[
+            ("title", json!("A")),
+            ("content", json!("y")),
+            ("deleted", json!(9)),
+        ]);
         let drafts = diff(SyncTable::Item, id(5), Some(&before), Some(&after), 0);
         assert_eq!(drafts.len(), 2);
         assert_eq!(drafts[0].field, "content");

@@ -185,6 +185,18 @@ zealot history 1234                       # shows who, and on which device
 A key is one user on one device. Issuing again for the same user and device replaces the old
 key. Settings → Devices does the same in the app.
 
+### Sync and conflicts
+
+```bash
+zealot sync          # on a replica: push pending changes to the hub, then pull
+zealot conflicts     # edits that lost to a later edit, or the hub rejected
+```
+
+A replica finds its hub in `ZEALOT_HUB_URL` and holds a hub key per local user in
+`ZEALOT_HUB_KEYS` (`<account id>=<key>`, comma separated) until the daemon keeps them. A user
+with no key there has their changes held, not lost. Settings → Conflicts shows the same list,
+with a Sync now button on a replica.
+
 ---
 
 ### Statistics
@@ -265,5 +277,5 @@ documented inline. Top-level commands:
 
 `login` `logout` `status` · `item` `view` `add` `search` `filter` ·
 `day` `week` `month` `year` · `habit` `block` `comment` `journal` ·
-`type` `attr` `rule` `media` · `history` `restore` `rollback` · `agent` `device` ·
+`type` `attr` `rule` `media` · `history` `restore` `rollback` · `sync` `conflicts` · `agent` `device` ·
 `api` `tui` `completions`

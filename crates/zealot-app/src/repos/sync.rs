@@ -151,4 +151,7 @@ pub trait SyncRepo: Debug + Send + Sync {
 
     /// The system attribute kinds (no scope), by ID and key.
     fn system_kinds(&self) -> Result<Vec<SystemRow>, RepoError>;
+
+    /// Every scope this database holds: what a replica pulls.
+    fn list_scope_ids(&self) -> Result<Vec<i64>, RepoError>;
 }

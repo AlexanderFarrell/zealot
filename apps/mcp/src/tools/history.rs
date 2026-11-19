@@ -140,6 +140,42 @@ impl RollbackParams {
     }
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SyncConflictsParams {
+    /// Most recent to return (default 50).
+    pub limit: Option<usize>,
+}
+
+fn compact_conflicts(raw: &Value) -> Value {
+    let rows: Vec<Value> = raw["entries"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| {
+            let mut row = json!({
+                "revision_id": e["revision_id"],
+                "state": e["state"],
+                "item_id": e["item_id"],
+                "item_title": e["item_title"],
+                "field": e["field"],
+                "value": preview(&e["after"]),
+                "now": preview(&e["current"]),
+                "user": e["user"],
+                "device": e["device"],
+                "when": local_time(e["edited_at"].as_i64().unwrap_or_default()),
+            });
+            if e["table"] != "item" {
+                row["table"] = e["table"].clone();
+                row["row_id"] = e["row_id"].clone();
+            }
+            row
+        })
+        .collect();
+    json!({ "conflicts": rows })
+}
+
 #[rmcp::tool_router(router = history_tool_router, vis = "pub")]
 impl ZealotServer {
     #[rmcp::tool(
@@ -156,6 +192,21 @@ impl ZealotServer {
             .await
             .map_err(|e| err_ctx(&format!("history of item #{id}"), e))?;
         Ok(output::json_result(&compact_history(&raw, p.limit.unwrap_or(30))))
+    }
+
+    #[rmcp::tool(
+        description = "Edits that didn't land, newest first: `lost` (a later edit of the same field won, Sync v2) or `rejected` (the hub refused the change, e.g. a viewer's edit). Each has the value that didn't land (`value`), what the field holds now (`now`), who, on which device, and when. Read-only; long values are cut."
+    )]
+    pub async fn sync_conflicts(
+        &self,
+        Parameters(p): Parameters<SyncConflictsParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let raw = self
+            .client
+            .sync_conflicts(p.limit.unwrap_or(50))
+            .await
+            .map_err(|e| err_ctx("conflicts", e))?;
+        Ok(output::json_result(&compact_conflicts(&raw)))
     }
 
     #[rmcp::tool(

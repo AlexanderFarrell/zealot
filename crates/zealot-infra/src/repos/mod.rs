@@ -24,6 +24,8 @@ mod archive_tests;
 #[cfg(test)]
 mod id_lease_tests;
 #[cfg(test)]
+mod sync_tests;
+#[cfg(test)]
 mod statement_cache_tests;
 #[cfg(test)]
 mod content_edit_tests;

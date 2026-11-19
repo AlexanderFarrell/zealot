@@ -4,8 +4,8 @@ use serde_json::Value;
 use zealot_app::repos::{
     common::RepoError,
     revision::{
-        ChangeMeta, LIFECYCLE_FIELDS, Revision, RevisionDraft, RevisionRepo, RowSnapshot,
-        SyncTable,
+        ChangeMeta, LIFECYCLE_FIELDS, Revision, RevisionDraft, RevisionRepo, RevisionState,
+        RowSnapshot, StoredRevision, SyncTable,
     },
 };
 use zealot_domain::common::id::Id;
@@ -230,7 +230,7 @@ impl RevisionRepo for RevisionPostgresRepo {
                 let table = draft.table.as_str();
                 let lifecycle = LIFECYCLE_FIELDS.contains(&draft.field.as_str());
                 let base_seq = bases[&i64::from(draft.scope_id)];
-                if !lifecycle {
+                if !lifecycle && meta.fold {
                     // Fold into the field's open revision from the same session.
                     let open: Option<(i64, Option<String>)> = sqlx::query_as(
                         "SELECT revision_id, value_before FROM revision
@@ -291,7 +291,7 @@ impl RevisionRepo for RevisionPostgresRepo {
                 .bind(&meta.device)
                 .bind(rule_id)
                 .bind(meta.edited_at)
-                .bind(!lifecycle)
+                .bind(!lifecycle && meta.fold)
                 .bind(local_state)
                 .bind(base_seq)
                 .bind(hub_seq)
@@ -470,6 +470,211 @@ impl RevisionRepo for RevisionPostgresRepo {
             out.sort_by_key(|r| (r.edited_at, r.change_set_id, r.revision_id));
             Ok(out)
         })
+    }
+
+    fn store(&self, revisions: &[StoredRevision]) -> Result<Vec<i64>, RepoError> {
+        if revisions.is_empty() {
+            return Ok(Vec::new());
+        }
+        block(async {
+            let change_set_id: i64 =
+                sqlx::query_scalar("SELECT COALESCE(MAX(change_set_id), 0) + 1 FROM revision")
+                    .fetch_one(&self.pool)
+                    .await?;
+            let mut ids = Vec::with_capacity(revisions.len());
+            for rev in revisions {
+                let account_id = match rev.account_id {
+                    Some(id) => sqlx::query_scalar::<_, i64>(
+                        "SELECT account_id::bigint FROM account WHERE account_id = $1",
+                    )
+                    .bind(i64::from(id))
+                    .fetch_optional(&self.pool)
+                    .await?,
+                    None => None,
+                };
+                let id: i64 = sqlx::query_scalar(
+                    "INSERT INTO revision (change_set_id, scope_id, tbl, row_id, field, value_before, value_after, account_id, device, rule_id, edited_at, session_open, state, base_seq, hub_seq)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, false, $12, $13, $14) RETURNING revision_id",
+                )
+                .bind(change_set_id)
+                .bind(i64::from(rev.scope_id))
+                .bind(rev.table.as_str())
+                .bind(i64::from(rev.row_id))
+                .bind(&rev.field)
+                .bind(json_text(rev.before.as_ref()))
+                .bind(json_text(rev.after.as_ref()))
+                .bind(account_id)
+                .bind(&rev.device)
+                .bind(rev.rule_id)
+                .bind(rev.edited_at)
+                .bind(rev.state.as_str())
+                .bind(rev.base_seq)
+                .bind(rev.hub_seq)
+                .fetch_one(&self.pool)
+                .await?;
+                ids.push(id);
+            }
+            Ok(ids)
+        })
+    }
+
+    fn settle(
+        &self,
+        revision_id: i64,
+        state: RevisionState,
+        hub_seq: Option<i64>,
+    ) -> Result<(), RepoError> {
+        block(async {
+            sqlx::query(
+                "UPDATE revision SET state = $1, hub_seq = $2, session_open = false WHERE revision_id = $3",
+            )
+            .bind(state.as_str())
+            .bind(hub_seq)
+            .bind(revision_id)
+            .execute(&self.pool)
+            .await?;
+            Ok(())
+        })
+    }
+
+    fn mark_lost(&self, revision_ids: &[i64]) -> Result<(), RepoError> {
+        block(async {
+            sqlx::query(
+                "UPDATE revision SET state = 'lost', session_open = false WHERE revision_id = ANY($1)",
+            )
+            .bind(revision_ids)
+            .execute(&self.pool)
+            .await?;
+            Ok(())
+        })
+    }
+
+    fn list_pending(&self) -> Result<Vec<Revision>, RepoError> {
+        block(async {
+            let rows: Vec<RevisionRow> = sqlx::query_as(&format!(
+                "SELECT {REVISION_COLUMNS} FROM revision WHERE state = 'pending'
+                 ORDER BY change_set_id, revision_id"
+            ))
+            .fetch_all(&self.pool)
+            .await?;
+            rows.into_iter().map(to_revision).collect()
+        })
+    }
+
+    fn list_conflicts(&self, scope_ids: &[Id], limit: i64) -> Result<Vec<Revision>, RepoError> {
+        let scopes: Vec<i64> = scope_ids.iter().map(|s| i64::from(*s)).collect();
+        block(async {
+            let rows: Vec<RevisionRow> = sqlx::query_as(&format!(
+                "SELECT {REVISION_COLUMNS} FROM revision
+                 WHERE state IN ('lost', 'rejected') AND scope_id = ANY($1)
+                 ORDER BY edited_at DESC, revision_id DESC LIMIT $2"
+            ))
+            .bind(&scopes)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?;
+            rows.into_iter().map(to_revision).collect()
+        })
+    }
+
+    fn has_hub_seq(&self, scope_id: &Id, hub_seq: i64) -> Result<bool, RepoError> {
+        block(async {
+            Ok(sqlx::query_scalar::<_, i32>(
+                "SELECT 1 FROM revision WHERE scope_id = $1 AND hub_seq = $2",
+            )
+            .bind(i64::from(*scope_id))
+            .bind(hub_seq)
+            .fetch_optional(&self.pool)
+            .await?
+            .is_some())
+        })
+    }
+
+    fn scope_seq(&self, scope_id: &Id) -> Result<i64, RepoError> {
+        block(async {
+            Ok(sqlx::query_scalar("SELECT seq FROM scope WHERE scope_id = $1")
+                .bind(i64::from(*scope_id))
+                .fetch_one(&self.pool)
+                .await?)
+        })
+    }
+
+    fn set_scope_seq(&self, scope_id: &Id, seq: i64) -> Result<(), RepoError> {
+        block(async {
+            sqlx::query("UPDATE scope SET seq = $1 WHERE scope_id = $2")
+                .bind(seq)
+                .bind(i64::from(*scope_id))
+                .execute(&self.pool)
+                .await?;
+            Ok(())
+        })
+    }
+
+    fn create_row(
+        &self,
+        table: SyncTable,
+        row_id: &Id,
+        scope_id: &Id,
+        fields: &[(String, Option<Value>)],
+    ) -> Result<(), RepoError> {
+        let id = i64::from(*row_id);
+        let rest = block(async {
+            let columns: Vec<(String, bool, bool)> = sqlx::query_as(
+                "SELECT column_name::text, is_nullable = 'NO', column_default IS NOT NULL
+                 FROM information_schema.columns
+                 WHERE table_schema = current_schema() AND table_name = $1",
+            )
+            .bind(table.as_str())
+            .fetch_all(&self.pool)
+            .await?;
+            let has = |name: &str| columns.iter().any(|(c, _, _)| c == name);
+            let mut record = serde_json::Map::new();
+            record.insert(primary_key(table).into(), Value::from(id));
+            if has("scope_id") {
+                record.insert("scope_id".into(), Value::from(i64::from(*scope_id)));
+            }
+            if has("account_id") {
+                let owner: i64 = sqlx::query_scalar(
+                    "SELECT account_id::bigint FROM scope_member WHERE scope_id = $1 AND role = 'owner' ORDER BY account_id LIMIT 1",
+                )
+                .bind(i64::from(*scope_id))
+                .fetch_one(&self.pool)
+                .await?;
+                record.insert("account_id".into(), Value::from(owner));
+            }
+            for (name, not_null, has_default) in &columns {
+                if *not_null && !has_default && name.ends_with("_at") && !record.contains_key(name) {
+                    record.insert(name.clone(), Value::from(chrono::Utc::now().timestamp()));
+                }
+            }
+            let mut rest = Vec::new();
+            for (field, value) in fields {
+                match field_target(table, field) {
+                    Ok(FieldTarget::Column(column)) if has(column) => {
+                        record.insert(column.to_string(), value.clone().unwrap_or(Value::Null));
+                    }
+                    _ => rest.push((field.clone(), value.clone())),
+                }
+            }
+            let cols = record
+                .keys()
+                .map(|n| format!("\"{n}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
+            sqlx::query(&format!(
+                "INSERT INTO {t} ({cols}) SELECT {cols} FROM jsonb_populate_record(NULL::{t}, $1::jsonb)",
+                t = table.as_str(),
+            ))
+            .bind(Value::Object(record).to_string())
+            .execute(&self.pool)
+            .await?;
+            Ok::<_, RepoError>(rest)
+        })?;
+        if rest.is_empty() {
+            Ok(())
+        } else {
+            self.write_fields(table, row_id, &rest)
+        }
     }
 
     fn write_fields(

@@ -7,6 +7,7 @@ import { ItemTypeAPI } from "./item_type";
 import { CommentAPI } from "./comment";
 import { DevicesAPI } from "./devices";
 import { HistoryAPI } from "./history";
+import { SyncAPI } from "./sync";
 import { MediaAPI } from "./media";
 import { PlannerAPI } from "./planner";
 import { RepeatAPI } from "./repeat";
@@ -23,6 +24,7 @@ class ZealotAPI extends BaseAPI {
     public Comment: CommentAPI;
     public Devices: DevicesAPI;
     public History: HistoryAPI;
+    public Sync: SyncAPI;
     public Media: MediaAPI;
     public Planner: PlannerAPI;
     public Repeat: RepeatAPI;
@@ -38,6 +40,7 @@ class ZealotAPI extends BaseAPI {
         this.Comment = new CommentAPI(baseUrl);
         this.Devices = new DevicesAPI(baseUrl);
         this.History = new HistoryAPI(baseUrl);
+        this.Sync = new SyncAPI(baseUrl);
         this.Item = new ItemAPI(baseUrl);
         this.ItemType = new ItemTypeAPI(baseUrl);
         this.Media = new MediaAPI(baseUrl);
