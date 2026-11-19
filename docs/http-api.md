@@ -330,6 +330,10 @@ Sync v2 between a replica and its hub. Every synced row takes its ID from one co
 |---|---|---|
 | `POST` | `/sync/lease` | Issue a lease of 10,000 IDs to the calling key's device |
 | `GET` | `/sync/counter` | This server's role and where its next ID comes from |
+| `POST` | `/sync/push` | Hub: take a replica's change sets, pushed under their author's key |
+| `GET` | `/sync/pull?scope=&after=&limit=` | Hub: accepted revisions of a scope after a sequence number |
+| `POST` | `/sync/run` | Replica: push pending changes to the hub, then pull |
+| `GET` | `/sync/conflicts?limit=` | Lost and rejected edits in the caller's scopes, newest first |
 
 **POST /sync/lease** needs an API key, because a lease goes to that key's device; a browser session gets `400`. A replica answers `409`: only the hub issues leases. Concurrent requests never get overlapping blocks. IDs run from `start_id` up to, not including, `end_id`.
 
@@ -338,6 +342,20 @@ Sync v2 between a replica and its hub. Every synced row takes its ID from one co
 ```
 
 **GET /sync/counter** returns `{ "role": "hub" | "replica", "next_id", "end_id", "remaining" }`. On the hub, `end_id` and `remaining` are `null` because its counter has no end. On a replica, `remaining` counts the IDs left in the active lease and in queued leases.
+
+**POST /sync/push** (hub, API key). Body `{ "change_sets": [{ "change_set_id", "account_id", "device", "edited_at", "revisions": [...] }] }`, where each revision is a stored revision on the wire (system types and kinds named, see `docs/migrations.md`). A change set whose `account_id` isn't the key's user is `refused` and not stored; the replica keeps it pending. Otherwise the hub checks the user's role in every scope the change set touches, that existing rows stay in their scope, and that new rows take IDs from a lease issued to the key's device. A failure **rejects the whole change set**: it is kept on the hub as rejected revisions (shown in Conflicts) and never applied. An accepted change set is settled field by field, comparing the revision's `before` with what the hub holds now:
+
+- unchanged since the edit was made → the value lands (`accepted`);
+- an item body changed on both sides → three-way line merge from `before`; two appends both survive, the one the hub had first coming first (`merged`);
+- otherwise → the edit made later wins, by its `edited_at` clamped to the hub's clock (ties go to the one arriving later). A pushed value that loses is stored as a `lost` revision; a hub value that loses has its revision marked `lost`. Multi-value fields (Parent, lists, types) count as one whole value.
+
+Accepted fields are applied as one change set by the author on the pushing device, at the edit's time, so event rules see when the edit was made. The answer lists, per change set, its `outcome` (`accepted`, `rejected`, `refused`), a `reason`, and per field its `outcome`, `hub_seq`, and the hub's `value` afterwards. The same push sent twice applies once.
+
+**GET /sync/pull** (hub, member of the scope) returns `{ "scope_id", "revisions", "seq" }`: accepted revisions numbered after `after`, in hub order, at most `limit` (default and maximum 500), and the scope's current sequence.
+
+**POST /sync/run** (replica) pushes pending change sets in order, each user's under their own key, then pulls every scope it holds until caught up. The hub and keys come from the server's environment until the daemon keeps them (Z-E17-007): `ZEALOT_HUB_URL` and `ZEALOT_HUB_KEYS` (`<account id>=<key>`, comma separated; the first key pulls). Pulled revisions are applied in hub order and stored in the replica's history under the hub's numbers. **A field with a pending local edit keeps the local value**; that edit goes up next and the hub settles it. Where the hub holds something else after a push (merged, lost, rejected), the replica takes the hub's value; a rejected new row is deleted. Returns `{ "pushed", "accepted", "merged", "lost", "rejected", "held", "held_users", "pulled", "kept_local" }`. `held` counts change sets left pending because their user has no key here or the hub refused the key. On a hub it answers `409`.
+
+**GET /sync/conflicts** returns `{ "entries": [{ "revision_id", "state": "lost" | "rejected", "table", "row_id", "item_id", "item_title", "field", "before", "after", "current", "user", "device", "edited_at" }] }`. `after` is the value that didn't land and `current` what the field holds now.
 
 ---
 

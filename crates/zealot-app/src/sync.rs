@@ -229,6 +229,105 @@ pub fn from_wire(wire: WireRevision, names: &SystemNames) -> Result<WireRevision
     })
 }
 
+/// One change set as a replica pushes it: one action by one user on one
+/// device, landing or failing together (Design §4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WireChangeSet {
+    /// The replica's own number for it, echoed back in the result.
+    pub change_set_id: i64,
+    pub account_id: i64,
+    pub device: Option<String>,
+    /// When the edit was made, by the device's clock (ms since the epoch).
+    pub edited_at: i64,
+    pub revisions: Vec<WireRevision>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushRequest {
+    pub change_sets: Vec<WireChangeSet>,
+}
+
+/// How the hub took a pushed change set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChangeSetOutcome {
+    /// Applied, field by field per [`FieldOutcome`].
+    Accepted,
+    /// Refused for role or schema, and kept on the hub as rejected (R16).
+    Rejected,
+    /// Not the pushing key's user: not stored; the replica keeps it pending.
+    Refused,
+}
+
+/// How the hub took one field of an accepted change set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FieldOutcome {
+    /// The pushed value landed as it was.
+    Accepted,
+    /// Merged with another edit of the body; the hub holds the merge.
+    Merged,
+    /// A later edit of the field won; the pushed value is kept as lost.
+    Lost,
+    /// Its change set was rejected.
+    Rejected,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FieldResult {
+    pub table: String,
+    pub row_id: i64,
+    pub field: String,
+    pub outcome: FieldOutcome,
+    /// The hub's number for the revision holding the field's new value.
+    pub hub_seq: Option<i64>,
+    /// The field's value on the hub afterwards, system names on the wire,
+    /// for the replica to take when it differs from what it pushed.
+    pub value: Option<Value>,
+    /// Whether the row exists on the hub afterwards.
+    pub row_exists: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushResult {
+    pub change_set_id: i64,
+    pub outcome: ChangeSetOutcome,
+    pub reason: Option<String>,
+    pub fields: Vec<FieldResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushResponse {
+    pub results: Vec<PushResult>,
+}
+
+/// Accepted revisions of one scope after a sequence number, in hub order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PullPage {
+    pub scope_id: i64,
+    pub revisions: Vec<WireRevision>,
+    /// The scope's sequence on the hub when the page was read.
+    pub seq: i64,
+}
+
+/// A system type or kind reference in a field value, outgoing.
+pub fn value_to_wire(
+    field: &str,
+    value: Option<&Value>,
+    names: &SystemNames,
+) -> Result<Option<Value>, WireError> {
+    map_field(field, value, names, name_ref)
+}
+
+/// A system type or kind reference in a field value, incoming.
+pub fn value_from_wire(
+    field: &str,
+    value: Option<&Value>,
+    names: &SystemNames,
+) -> Result<Option<Value>, WireError> {
+    map_field(field, value, names, id_ref)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

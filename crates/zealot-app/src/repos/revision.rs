@@ -75,6 +75,9 @@ pub struct ChangeMeta {
     pub rule_id: Option<Id>,
     /// Milliseconds since the Unix epoch.
     pub edited_at: i64,
+    /// Whether these revisions may fold into the user's open editing
+    /// session (R8). Sync applies changes as steps of their own.
+    pub fold: bool,
 }
 
 /// A field change waiting to be stored.
@@ -110,6 +113,50 @@ pub struct Revision {
     /// The hub's number for this revision once accepted; on the hub, set as
     /// soon as it's recorded.
     pub hub_seq: Option<i64>,
+}
+
+/// A revision stored as given rather than diffed from a change set: one a
+/// replica pulled, or one the hub keeps as lost or rejected.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredRevision {
+    pub scope_id: Id,
+    pub table: SyncTable,
+    pub row_id: Id,
+    pub field: String,
+    pub before: Option<Value>,
+    pub after: Option<Value>,
+    /// Stored empty when this database has no such user.
+    pub account_id: Option<Id>,
+    pub device: Option<String>,
+    pub rule_id: Option<i64>,
+    pub edited_at: i64,
+    pub state: RevisionState,
+    pub base_seq: Option<i64>,
+    pub hub_seq: Option<i64>,
+}
+
+/// Where a revision stands in sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevisionState {
+    /// Made on a replica, not yet accepted by the hub.
+    Pending,
+    /// On the hub's record (on the hub, numbered in the scope's sequence).
+    Accepted,
+    /// The hub refused its change set (role or schema). Kept, never applied.
+    Rejected,
+    /// Lost a conflict to a later edit of the same field. Kept in history.
+    Lost,
+}
+
+impl RevisionState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RevisionState::Pending => "pending",
+            RevisionState::Accepted => "accepted",
+            RevisionState::Rejected => "rejected",
+            RevisionState::Lost => "lost",
+        }
+    }
 }
 
 /// Fields never folded into an open revision: a create or a delete is its
@@ -187,6 +234,50 @@ pub trait RevisionRepo: Debug + Send + Sync {
         after_seq: i64,
         limit: i64,
     ) -> Result<Vec<Revision>, RepoError>;
+
+    /// Store revisions as given, as one new local change set, never open for
+    /// folding. Returns their IDs in order.
+    fn store(&self, revisions: &[StoredRevision]) -> Result<Vec<i64>, RepoError>;
+
+    /// Settle a revision this replica pushed: its new state, and its hub
+    /// number when the hub took its value as it was.
+    fn settle(
+        &self,
+        revision_id: i64,
+        state: RevisionState,
+        hub_seq: Option<i64>,
+    ) -> Result<(), RepoError>;
+
+    /// Mark revisions lost: an accepted edit that a later one overwrote.
+    fn mark_lost(&self, revision_ids: &[i64]) -> Result<(), RepoError>;
+
+    /// Pending revisions, oldest change set first: what a replica pushes.
+    fn list_pending(&self) -> Result<Vec<Revision>, RepoError>;
+
+    /// Lost and rejected revisions in these scopes, newest first: the
+    /// Conflicts view.
+    fn list_conflicts(&self, scope_ids: &[Id], limit: i64) -> Result<Vec<Revision>, RepoError>;
+
+    /// Whether a revision with this hub number is already stored here.
+    fn has_hub_seq(&self, scope_id: &Id, hub_seq: i64) -> Result<bool, RepoError>;
+
+    /// The scope's sequence: on the hub, the last number given; on a
+    /// replica, the last number pulled.
+    fn scope_seq(&self, scope_id: &Id) -> Result<i64, RepoError>;
+
+    /// On a replica: record how far it has pulled.
+    fn set_scope_seq(&self, scope_id: &Id, seq: i64) -> Result<(), RepoError>;
+
+    /// Insert a row with this ID in this scope and write its fields, as
+    /// [`RevisionRepo::write_fields`] would. Ownership columns the row needs
+    /// go to the scope's owner. Runs inside the caller's change set.
+    fn create_row(
+        &self,
+        table: SyncTable,
+        row_id: &Id,
+        scope_id: &Id,
+        fields: &[(String, Option<Value>)],
+    ) -> Result<(), RepoError>;
 
     /// Write fields back onto a row exactly as revisions store them: a column,
     /// `types`, `kinds`, `attr:<key>` or `deleted`. `None` empties the field.

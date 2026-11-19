@@ -236,6 +236,7 @@ Every change to an item, comment, time block, statistic or repeat entry, type, a
 - `restore_revision(revision_id, mode)`: `version` puts the whole row back as it was right after that save (restoring a deleted item too); `field` puts only that field back as it was before that save. Replies `{revision_id, fields}` with the fields written.
 - `rollback_preview(user, since)` shows what undoing everything `user` changed since `since` (`YYYY-MM-DD HH:MM`, `YYYY-MM-DD`, `HH:MM` local, or RFC 3339) would do, in scopes you can edit. Nothing changes. Rows are `restored`, `partial` (fields someone else changed later stay, under `kept`), or `skipped`. `restored: ["created"]` means a row the user created is deleted; `["deleted"]` means a row they deleted comes back.
 - `rollback_apply(user, since)` runs it as one change by you. Always preview, show the result, and get explicit authority first.
+- `sync_conflicts(limit?)` lists edits that didn't land, newest first: `lost` (a later edit of the same field won when devices synced) or `rejected` (the hub refused it, e.g. a viewer's edit). Each has the value that didn't land (`value`), what the field holds now (`now`), who, which device and when. Nothing is lost: to use a lost value, write it back into the item.
 
 ## Reversible item archiving
 

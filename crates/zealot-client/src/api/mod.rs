@@ -15,6 +15,7 @@ pub mod planner;
 pub mod repeats;
 pub mod rules;
 pub mod statistics;
+pub mod sync;
 pub mod time_blocks;
 pub mod views;
 

@@ -1934,6 +1934,43 @@ desktop-dock-host {
   width: auto;
 }
 
+/* Settings → Conflicts (Z-E17-006) */
+.conflicts-sync-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+  margin: 1rem 0;
+
+  button {
+    width: auto;
+  }
+}
+
+.conflicts-sync-report {
+  color: var(--fg-1);
+}
+
+.conflicts-row--rejected .conflicts-state {
+  color: var(--error-0, #c0392b);
+}
+
+.conflicts-row--lost .conflicts-state {
+  color: var(--warning-0, #b8860b);
+}
+
+.conflicts-value {
+  max-width: 22rem;
+  word-break: break-word;
+
+  .conflicts-copy {
+    width: auto;
+    margin-left: 0.4rem;
+    padding: 0 0.4rem;
+    font-size: 11px;
+  }
+}
+
 /* Settings → Devices (Z-E17-004) */
 .devices-kind {
   font-size: 11px;

@@ -2,6 +2,7 @@ pub mod auth;
 pub mod comment;
 pub mod device;
 pub mod history;
+pub mod sync;
 pub mod item;
 pub mod media;
 pub mod meta;
@@ -88,6 +89,8 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Rollback { user, since, apply } => {
             history::rollback(&ctx, &user, &since, apply).await
         }
+        Command::Sync => sync::run(&ctx).await,
+        Command::Conflicts { limit } => sync::conflicts(&ctx, limit).await,
 
         Command::Api { method, path, body } => api(&ctx, &method, &path, body.as_deref()).await,
     }

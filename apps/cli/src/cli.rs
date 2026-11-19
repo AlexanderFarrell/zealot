@@ -194,6 +194,16 @@ pub enum Command {
         apply: bool,
     },
 
+    /// On a replica: push pending changes to the hub, then pull its changes
+    Sync,
+
+    /// Edits that lost to a later edit or were rejected by the hub, newest first
+    Conflicts {
+        /// Most recent to show
+        #[arg(long, short = 'n', default_value_t = 50)]
+        limit: usize,
+    },
+
     /// Agent users (codex, claude…): each writes as itself with its own keys
     #[command(subcommand)]
     Agent(AgentCmd),
