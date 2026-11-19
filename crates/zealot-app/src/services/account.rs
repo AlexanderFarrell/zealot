@@ -3,7 +3,10 @@
 use std::sync::Arc;
 
 use uuid::Uuid;
-use zealot_domain::{account::ApiKeyRecord, common::id::Id};
+use zealot_domain::{
+    account::{Account, AgentUserDto, ApiKeyRecord, KeyIssue},
+    common::id::Id,
+};
 
 use crate::{
     repos::{account::AccountRepo, common::RepoError},
@@ -45,25 +48,49 @@ impl AccountService {
         self.repo.update_settings(account_id, &merged)
     }
 
-    /// Generates a new API key, stores its hash, and returns the record plus the raw key (shown once).
+    /// Generates a key for the user on the named device, stores its hash, and
+    /// returns the record plus the raw key (shown once). `issue` says what
+    /// happens when the user already has a key on that device.
     pub fn generate_api_key(
         &self,
         account_id: &Id,
-        label: &str,
+        device: &str,
+        issue: KeyIssue,
     ) -> Result<(ApiKeyRecord, String), ServiceError<AccountError>> {
+        let device = device.trim();
+        if device.is_empty() {
+            return Err(AccountError::Invalid("a device name is required".into()).into());
+        }
         let raw = Uuid::new_v4().simple().to_string();
         let hash = AuthService::hash_token(&raw);
         let record = self
             .repo
-            .insert_api_key(account_id, &hash, label)
+            .insert_api_key(account_id, &hash, device, issue)
             .map_err(|e| {
                 tracing::error!(account_id = ?account_id, %e, "failed to insert api key");
-                ServiceError::DomainError {
-                    err: AccountError::ServerError,
-                }
+                server_error()
             })?;
-        tracing::info!(account_id = ?account_id, api_key_id = ?record.api_key_id, %label, "api key created");
+        tracing::info!(account_id = ?account_id, api_key_id = ?record.api_key_id, device = %record.device, ?issue, "api key created");
         Ok((record, raw))
+    }
+
+    /// Issues a key for `user_id` on a named device, by an owner: for
+    /// themselves or for an agent in a scope they own. An older key for that
+    /// user and device is revoked.
+    pub fn issue_key(
+        &self,
+        owner_id: &Id,
+        user_id: &Id,
+        device: &str,
+    ) -> Result<(ApiKeyRecord, String), ServiceError<AccountError>> {
+        let allowed = self.repo.can_issue_for(owner_id, user_id).map_err(|e| {
+            tracing::error!(?owner_id, ?user_id, %e, "failed to check key issue");
+            server_error()
+        })?;
+        if !allowed {
+            return Err(AccountError::Forbidden.into());
+        }
+        self.generate_api_key(user_id, device, KeyIssue::Replace)
     }
 
     pub fn list_api_keys(
@@ -72,26 +99,82 @@ impl AccountService {
     ) -> Result<Vec<ApiKeyRecord>, ServiceError<AccountError>> {
         self.repo
             .list_api_keys(account_id)
-            .map_err(|_| ServiceError::DomainError {
-                err: AccountError::ServerError,
-            })
+            .map_err(|_| server_error())
     }
 
+    /// The Devices list: the user's keys and those of users in scopes they own.
+    pub fn list_devices(
+        &self,
+        owner_id: &Id,
+    ) -> Result<Vec<ApiKeyRecord>, ServiceError<AccountError>> {
+        self.repo.list_devices(owner_id).map_err(|e| {
+            tracing::error!(?owner_id, %e, "failed to list devices");
+            server_error()
+        })
+    }
+
+    /// Revokes one of the user's keys, or a key of a user in a scope they
+    /// own. The key stops working at once.
     pub fn revoke_api_key(
         &self,
         api_key_id: &Id,
         account_id: &Id,
     ) -> Result<(), ServiceError<AccountError>> {
-        self.repo
+        let revoked = self
+            .repo
             .delete_api_key_by_id(api_key_id, account_id)
             .map_err(|e| {
                 tracing::error!(account_id = ?account_id, ?api_key_id, %e, "failed to revoke api key");
-                ServiceError::DomainError {
-                    err: AccountError::ServerError,
-                }
+                server_error()
             })?;
+        if !revoked {
+            return Err(AccountError::NotFound.into());
+        }
         tracing::info!(account_id = ?account_id, ?api_key_id, "api key revoked");
         Ok(())
+    }
+
+    /// Creates an agent user (no password, keys only) as an editor of the
+    /// owner's home scope.
+    pub fn create_agent(
+        &self,
+        owner_id: &Id,
+        username: &str,
+    ) -> Result<Account, ServiceError<AccountError>> {
+        let username = username.trim();
+        if username.is_empty() || username.chars().count() > 30 {
+            return Err(AccountError::Invalid("an agent name is 1 to 30 characters".into()).into());
+        }
+        let taken = self
+            .repo
+            .get_account_by_username(username)
+            .map_err(|_| server_error())?
+            .is_some();
+        if taken {
+            return Err(AccountError::Invalid(format!("the name {username} is taken")).into());
+        }
+        let agent = self.repo.create_agent(owner_id, username).map_err(|e| match e {
+            RepoError::NotFound => ServiceError::from(AccountError::Forbidden),
+            e => {
+                tracing::error!(?owner_id, %e, "failed to create agent");
+                server_error()
+            }
+        })?;
+        tracing::info!(?owner_id, agent_id = ?agent.account_id, %username, "agent created");
+        Ok(agent)
+    }
+
+    pub fn list_agents(
+        &self,
+        owner_id: &Id,
+    ) -> Result<Vec<AgentUserDto>, ServiceError<AccountError>> {
+        self.repo.list_agents(owner_id).map_err(|_| server_error())
+    }
+}
+
+fn server_error() -> ServiceError<AccountError> {
+    ServiceError::DomainError {
+        err: AccountError::ServerError,
     }
 }
 
@@ -111,6 +194,18 @@ fn merge_settings(
 pub enum AccountError {
     #[error("server error")]
     ServerError,
+    #[error("not found")]
+    NotFound,
+    #[error("only an owner of the scope can do that")]
+    Forbidden,
+    #[error("{0}")]
+    Invalid(String),
+}
+
+impl From<AccountError> for ServiceError<AccountError> {
+    fn from(err: AccountError) -> Self {
+        ServiceError::DomainError { err }
+    }
 }
 
 #[cfg(test)]

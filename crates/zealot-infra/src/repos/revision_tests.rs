@@ -920,6 +920,11 @@ pub(super) async fn postgres() -> (Engine, ZealotRepos, impl Drop) {
         .unwrap();
     sqlx::migrate!("migrations/postgres").run(&pool).await.unwrap();
     sqlx::query(ACCOUNT).execute(&pool).await.unwrap();
+    // Fixtures insert accounts by ID; users the app creates come after them.
+    sqlx::query("SELECT setval(pg_get_serial_sequence('account', 'account_id'), 100)")
+        .execute(&pool)
+        .await
+        .unwrap();
     (Engine::Postgres(pool.clone()), get_postgres_repos(pool), container)
 }
 

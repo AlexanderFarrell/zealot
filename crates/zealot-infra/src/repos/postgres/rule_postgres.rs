@@ -21,6 +21,7 @@ impl RulePostgresRepo {
 struct RuleRow {
     rule_id: i64,
     account_id: i64,
+    scope_id: i64,
     name: String,
     description: String,
     trigger_kind: String,
@@ -45,6 +46,8 @@ fn row_to_rule(row: RuleRow) -> Result<Rule, RepoError> {
     Ok(Rule {
         rule_id,
         account_id,
+        scope_id: Id::try_from(row.scope_id)
+            .map_err(|e| RepoError::DatabaseError { err: e.to_string() })?,
         name: row.name,
         description: row.description,
         trigger,
@@ -57,7 +60,7 @@ fn row_to_rule(row: RuleRow) -> Result<Rule, RepoError> {
     })
 }
 
-const SELECT_COLS: &str = "rule_id, account_id, name, description, trigger_kind, trigger_config, script, enabled, created_at, last_run_at, last_error, last_output";
+const SELECT_COLS: &str = "rule_id, account_id, scope_id, name, description, trigger_kind, trigger_config, script, enabled, created_at, last_run_at, last_error, last_output";
 
 impl RuleRepo for RulePostgresRepo {
     fn get_all_rules(&self, account_id: &Id) -> Result<Vec<Rule>, RepoError> {
@@ -161,7 +164,7 @@ impl RuleRepo for RulePostgresRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 let row = sqlx::query_as::<_, RuleRow>(&format!(
                     "INSERT INTO rule (account_id, name, description, trigger_kind, trigger_config, script, enabled, created_at, scope_id)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT scope_id FROM scope_member WHERE account_id = $1 AND role = 'owner' ORDER BY scope_id LIMIT 1))
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT scope_id FROM scope_member WHERE account_id = $1 AND role IN ('owner', 'editor') ORDER BY role = 'owner' DESC, scope_id LIMIT 1))
                      RETURNING {SELECT_COLS}"
                 ))
                 .bind(account_id_val)

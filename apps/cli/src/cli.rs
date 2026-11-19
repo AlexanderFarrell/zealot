@@ -194,6 +194,14 @@ pub enum Command {
         apply: bool,
     },
 
+    /// Agent users (codex, claude…): each writes as itself with its own keys
+    #[command(subcommand)]
+    Agent(AgentCmd),
+
+    /// Keys, one per user per device: list, issue, revoke
+    #[command(subcommand, visible_alias = "devices")]
+    Device(DeviceCmd),
+
     /// Media files
     #[command(subcommand)]
     Media(MediaCmd),
@@ -253,6 +261,32 @@ pub struct NewArgs {
     /// Open $EDITOR for the content
     #[arg(long, short = 'e')]
     pub edit: bool,
+}
+
+#[derive(Subcommand)]
+pub enum AgentCmd {
+    /// Agent users in scopes you own
+    Ls,
+    /// Add an agent user, an editor of your notebook. Give it a key with
+    /// `zealot device issue <device> --user <name>`
+    Add { name: String },
+}
+
+#[derive(Subcommand)]
+pub enum DeviceCmd {
+    /// Every key: yours and those of users in scopes you own, with last use
+    Ls,
+    /// Issue a key for a named device, for you or (with --user) an agent.
+    /// The key that user had on that device stops working. Prints the key once
+    Issue {
+        /// Device name, e.g. "laptop"
+        device: String,
+        /// Agent username; you when omitted
+        #[arg(long)]
+        user: Option<String>,
+    },
+    /// Revoke a key by id (from `zealot device ls`); it stops working at once
+    Revoke { id: i64 },
 }
 
 #[derive(Subcommand)]

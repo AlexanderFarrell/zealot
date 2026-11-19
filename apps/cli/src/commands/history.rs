@@ -44,10 +44,13 @@ pub async fn show(ctx: &Ctx, item: &ItemRef, limit: usize) -> Result<()> {
     }
     for entry in entries.iter().take(limit) {
         let who = entry["username"].as_str().unwrap_or("unknown");
-        let rule = entry["rule_id"]
+        let mut rule = entry["rule_id"]
             .as_i64()
             .map(|r| format!(" via rule #{r}"))
             .unwrap_or_default();
+        if let Some(device) = entry["device"].as_str() {
+            rule.push_str(&format!(" on {device}"));
+        }
         println!(
             "{} {}{}",
             dim(&local_time(entry["edited_at"].as_i64().unwrap_or_default())),

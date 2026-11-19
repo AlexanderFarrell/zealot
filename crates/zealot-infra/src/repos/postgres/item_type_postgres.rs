@@ -365,7 +365,7 @@ impl ItemTypeRepo for ItemTypePostgresRepo {
                 let revived: Option<i64> = sqlx::query_scalar(
                     "UPDATE item_type SET description = $2, deleted = NULL
                      WHERE type_id = (SELECT type_id FROM item_type
-                                      WHERE name = $1 AND deleted IS NOT NULL AND scope_id = (SELECT scope_id FROM scope_member WHERE account_id = $3 AND role = 'owner' ORDER BY scope_id LIMIT 1)
+                                      WHERE name = $1 AND deleted IS NOT NULL AND scope_id = (SELECT scope_id FROM scope_member WHERE account_id = $3 AND role IN ('owner', 'editor') ORDER BY role = 'owner' DESC, scope_id LIMIT 1)
                                       ORDER BY type_id DESC LIMIT 1)
                      RETURNING type_id",
                 )
@@ -390,7 +390,7 @@ impl ItemTypeRepo for ItemTypePostgresRepo {
                 let type_id: i64 = match revived {
                     Some(type_id) => type_id,
                     None => sqlx::query_scalar(
-                    "INSERT INTO item_type (name, description, account_id, scope_id) VALUES ($1, $2, $3, (SELECT scope_id FROM scope_member WHERE account_id = $3 AND role = 'owner' ORDER BY scope_id LIMIT 1)) RETURNING type_id",
+                    "INSERT INTO item_type (name, description, account_id, scope_id) VALUES ($1, $2, $3, (SELECT scope_id FROM scope_member WHERE account_id = $3 AND role IN ('owner', 'editor') ORDER BY role = 'owner' DESC, scope_id LIMIT 1)) RETURNING type_id",
                 )
                 .bind(&name)
                 .bind(&description)
@@ -506,7 +506,7 @@ impl ItemTypeRepo for ItemTypePostgresRepo {
                 let type_id: Option<i64> = sqlx::query_scalar(
                     "SELECT type_id FROM item_type
                      WHERE name = $1 AND deleted IS NOT NULL
-                       AND scope_id = (SELECT scope_id FROM scope_member WHERE account_id = $2 AND role = 'owner' ORDER BY scope_id LIMIT 1)
+                       AND scope_id = (SELECT scope_id FROM scope_member WHERE account_id = $2 AND role IN ('owner', 'editor') ORDER BY role = 'owner' DESC, scope_id LIMIT 1)
                      ORDER BY type_id DESC LIMIT 1",
                 )
                 .bind(&name)

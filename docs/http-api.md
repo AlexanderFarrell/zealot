@@ -259,9 +259,18 @@ All endpoints require authentication.
 | Method | Path | Description |
 |---|---|---|
 | PATCH | `/account/settings` | Update account settings |
-| GET | `/account/api-keys` | List API keys |
-| POST | `/account/api-keys` | Create API key |
-| DELETE | `/account/api-keys/{id}` | Revoke API key |
+| GET | `/account/api-keys` | List your API keys |
+| POST | `/account/api-keys` | Create an API key for yourself |
+| DELETE | `/account/api-keys/{id}` | Revoke an API key |
+| GET | `/account/devices` | The Devices list |
+| POST | `/account/devices` | Issue a key for a user on a named device |
+| DELETE | `/account/devices/{id}` | Revoke a key |
+| GET | `/account/agents` | Agent users in scopes you own |
+| POST | `/account/agents` | Add an agent user |
+
+A key is one user on one device. The `label` is the device name, unique per user. A key made
+at sign-in or with `POST /account/api-keys` takes the next free name when the name is taken
+("Desktop 2"), so it never signs out another device.
 
 **PATCH /account/settings** — body is a free-form JSON object stored as account settings.
 
@@ -281,7 +290,35 @@ Returns `CreateApiKeyResponseDto` (see [Getting an API key](#getting-an-api-key)
 ]
 ```
 
-**DELETE /account/api-keys/{id}** — returns `204 No Content`.
+**DELETE /account/api-keys/{id}** and **DELETE /account/devices/{id}** revoke one of your keys,
+or a key of a user in a scope you own. They return `204 No Content`, or `404` when there is no
+such key you can revoke. A revoked key is refused at once (`401`).
+
+**GET /account/devices** lists your keys and those of every user in a scope you own (agents,
+other people), owner first. `last_used_at` is when the key last authenticated a request, at most
+a minute stale:
+
+```json
+[
+  { "api_key_id": 41, "account_id": 5, "username": "codex", "user_kind": "agent",
+    "device": "laptop", "label": "laptop", "created_at": "2026-11-19 11:02:00",
+    "last_used_at": "2026-11-19 11:05:12" }
+]
+```
+
+**POST /account/devices** issues a key and returns `CreateApiKeyResponseDto`. `user_id` is
+yours when absent; an owner may issue keys for agents in their scopes (`403` otherwise). The key
+that user had on that device is revoked.
+
+```json
+{ "user_id": 5, "device": "laptop" }
+```
+
+**POST /account/agents** adds an agent user (no password, keys only) as an editor of your home
+scope and returns `201` with `{ "account_id", "username", "created_at" }`. Names are 1 to 30
+characters and unique. An agent's edits are recorded as the agent, so history shows it and
+rollback by user can undo it. Each scope also has a rules user: rules write as it, and their
+revisions carry the rule's ID.
 
 ---
 

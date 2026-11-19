@@ -302,7 +302,7 @@ Remove the `8456:8456` port mapping from your production compose file. The serve
 ### Authentication model
 
 - **Browser clients** authenticate with session cookies. Login via the UI sets a `Set-Cookie` header; the browser sends it automatically on subsequent requests.
-- **Programmatic clients** (mobile app, MCP, scripts) use API keys. Generate a key in account settings. Pass it as the `X-Api-Key` header. Keys are shown only once on creation — copy immediately. Revoke unused keys from account settings.
+- **Programmatic clients** (mobile app, MCP, scripts) use API keys. Issue a key per device in Settings → Devices (agents get their own user and keys there). Pass it as the `X-Api-Key` header. Keys are shown only once on creation — copy immediately. Revoke unused keys from Settings → Devices.
 - **Mutation protection**: state-changing requests require an `X-Csrf-Token` header. The frontend handles this automatically. External API clients using `X-Api-Key` are exempt from CSRF requirements.
 
 ### TLS

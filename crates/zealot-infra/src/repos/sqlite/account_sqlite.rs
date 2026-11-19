@@ -1,7 +1,8 @@
 use crate::db::SqliteDb;
+use crate::repos::account_common::free_device_name;
 use zealot_app::repos::{account::AccountRepo, common::RepoError};
 use zealot_domain::{
-    account::{Account, ApiKeyRecord, CreateAccountDto},
+    account::{Account, AgentUserDto, ApiKeyRecord, CreateAccountDto, KeyIssue},
     common::{email::Email, id::Id},
 };
 
@@ -35,18 +36,35 @@ fn row_to_account(row: AccountRow) -> Result<Account, RepoError> {
 #[derive(sqlx::FromRow)]
 struct ApiKeyRow {
     api_key_id: i64,
-    label: String,
+    account_id: i64,
+    username: String,
+    user_kind: String,
+    device: String,
     created_at: String,
+    last_used_at: Option<String>,
 }
 
 fn row_to_api_key_record(row: ApiKeyRow) -> Result<ApiKeyRecord, RepoError> {
+    let id = |v: i64| Id::try_from(v).map_err(|e| RepoError::DatabaseError { err: e.to_string() });
     Ok(ApiKeyRecord {
-        api_key_id: Id::try_from(row.api_key_id)
-            .map_err(|e| RepoError::DatabaseError { err: e.to_string() })?,
-        label: row.label,
+        api_key_id: id(row.api_key_id)?,
+        account_id: id(row.account_id)?,
+        username: row.username,
+        user_kind: row.user_kind,
+        device: row.device,
         created_at: row.created_at,
+        last_used_at: row.last_used_at,
     })
 }
+
+const KEY_SELECT: &str = "SELECT k.api_key_id, k.account_id, a.username, a.kind AS user_kind,
+                                 k.device, k.created_at, k.last_used_at
+                          FROM api_key k JOIN account a ON a.account_id = k.account_id";
+
+/// Users in scopes the owner (bound as `?`) owns.
+const OWNED_SCOPE_MEMBERS: &str = "SELECT m.account_id FROM scope_member m
+                                   WHERE m.scope_id IN (SELECT scope_id FROM scope_member
+                                                        WHERE account_id = ? AND role = 'owner')";
 
 #[derive(Debug)]
 pub struct AccountSqliteRepo {
@@ -63,7 +81,9 @@ impl AccountRepo for AccountSqliteRepo {
     fn get_password_hash_by_username(&self, username: &str) -> Result<Option<String>, RepoError> {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
-                sqlx::query_scalar::<_, String>("SELECT password FROM account WHERE username = ?")
+                sqlx::query_scalar::<_, String>(
+                    "SELECT password FROM account WHERE username = ? AND kind = 'person'",
+                )
                     .bind(username)
                     .fetch_optional(&self.pool)
                     .await
@@ -109,21 +129,41 @@ impl AccountRepo for AccountSqliteRepo {
         })
     }
 
-    fn get_account_by_api_key(&self, key_hash: &str) -> Result<Option<Account>, RepoError> {
+    fn get_account_by_api_key(
+        &self,
+        key_hash: &str,
+    ) -> Result<Option<(Account, ApiKeyRecord)>, RepoError> {
+        let key = tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async {
+                sqlx::query_as::<_, ApiKeyRow>(&format!("{KEY_SELECT} WHERE k.key_hash = ?"))
+                    .bind(key_hash)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(RepoError::from)?
+                    .map(row_to_api_key_record)
+                    .transpose()
+            })
+        })?;
+        let Some(key) = key else {
+            return Ok(None);
+        };
+        Ok(self.get_account_by_id(&key.account_id)?.map(|account| (account, key)))
+    }
+
+    fn touch_api_key(&self, api_key_id: &Id) -> Result<(), RepoError> {
+        let id_val = i64::from(*api_key_id);
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
-                sqlx::query_as::<_, AccountRow>(
-                    "SELECT a.account_id, a.username, a.email, a.given_name, a.surname, a.settings,
-                            1 AS has_api_key
-                     FROM account a JOIN api_key k ON k.account_id = a.account_id
-                     WHERE k.key_hash = ?",
+                sqlx::query(
+                    "UPDATE api_key SET last_used_at = datetime('now')
+                     WHERE api_key_id = ?
+                       AND (last_used_at IS NULL OR last_used_at < datetime('now', '-60 seconds'))",
                 )
-                .bind(key_hash)
-                .fetch_optional(&self.pool)
+                .bind(id_val)
+                .execute(&self.pool)
                 .await
-                .map_err(RepoError::from)?
-                .map(row_to_account)
-                .transpose()
+                .map(|_| ())
+                .map_err(RepoError::from)
             })
         })
     }
@@ -181,23 +221,48 @@ impl AccountRepo for AccountSqliteRepo {
         &self,
         account_id: &Id,
         key_hash: &str,
-        label: &str,
+        device: &str,
+        issue: KeyIssue,
     ) -> Result<ApiKeyRecord, RepoError> {
         let id_val = i64::from(*account_id);
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
-                sqlx::query_as::<_, ApiKeyRow>(
-                    "INSERT INTO api_key (account_id, key_hash, label)
-                     VALUES (?, ?, ?)
-                     RETURNING api_key_id, label, created_at",
+                let mut tx = self.pool.begin().await.map_err(RepoError::from)?;
+                let taken: Vec<String> =
+                    sqlx::query_scalar("SELECT device FROM api_key WHERE account_id = ?")
+                        .bind(id_val)
+                        .fetch_all(&mut *tx)
+                        .await
+                        .map_err(RepoError::from)?;
+                let name = match issue {
+                    KeyIssue::Replace => {
+                        sqlx::query("DELETE FROM api_key WHERE account_id = ? AND device = ?")
+                            .bind(id_val)
+                            .bind(device)
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(RepoError::from)?;
+                        device.to_string()
+                    }
+                    KeyIssue::NewDevice => free_device_name(device, &taken),
+                };
+                let key_id: i64 = sqlx::query_scalar(
+                    "INSERT INTO api_key (account_id, key_hash, device) VALUES (?, ?, ?)
+                     RETURNING api_key_id",
                 )
                 .bind(id_val)
                 .bind(key_hash)
-                .bind(label)
-                .fetch_one(&self.pool)
+                .bind(&name)
+                .fetch_one(&mut *tx)
                 .await
-                .map_err(RepoError::from)
-                .and_then(row_to_api_key_record)
+                .map_err(RepoError::from)?;
+                let row = sqlx::query_as::<_, ApiKeyRow>(&format!("{KEY_SELECT} WHERE k.api_key_id = ?"))
+                    .bind(key_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(RepoError::from)?;
+                tx.commit().await.map_err(RepoError::from)?;
+                row_to_api_key_record(row)
             })
         })
     }
@@ -206,11 +271,9 @@ impl AccountRepo for AccountSqliteRepo {
         let id_val = i64::from(*account_id);
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
-                sqlx::query_as::<_, ApiKeyRow>(
-                    "SELECT api_key_id, label, created_at
-                     FROM api_key WHERE account_id = ?
-                     ORDER BY created_at ASC",
-                )
+                sqlx::query_as::<_, ApiKeyRow>(&format!(
+                    "{KEY_SELECT} WHERE k.account_id = ? ORDER BY k.created_at, k.api_key_id"
+                ))
                 .bind(id_val)
                 .fetch_all(&self.pool)
                 .await
@@ -222,20 +285,172 @@ impl AccountRepo for AccountSqliteRepo {
         })
     }
 
-    fn delete_api_key_by_id(&self, api_key_id: &Id, account_id: &Id) -> Result<(), RepoError> {
+    fn list_devices(&self, owner_id: &Id) -> Result<Vec<ApiKeyRecord>, RepoError> {
+        let id_val = i64::from(*owner_id);
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async {
+                sqlx::query_as::<_, ApiKeyRow>(&format!(
+                    "{KEY_SELECT}
+                     WHERE k.account_id = ? OR k.account_id IN ({OWNED_SCOPE_MEMBERS})
+                     ORDER BY a.account_id <> ?, a.username, k.device"
+                ))
+                .bind(id_val)
+                .bind(id_val)
+                .bind(id_val)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(RepoError::from)?
+                .into_iter()
+                .map(row_to_api_key_record)
+                .collect()
+            })
+        })
+    }
+
+    fn delete_api_key_by_id(&self, api_key_id: &Id, account_id: &Id) -> Result<bool, RepoError> {
         let key_id_val = i64::from(*api_key_id);
         let account_id_val = i64::from(*account_id);
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
-                sqlx::query("DELETE FROM api_key WHERE api_key_id = ? AND account_id = ?")
-                    .bind(key_id_val)
-                    .bind(account_id_val)
-                    .execute(&self.pool)
-                    .await
-                    .map(|_| ())
-                    .map_err(RepoError::from)
+                sqlx::query(&format!(
+                    "DELETE FROM api_key WHERE api_key_id = ?
+                       AND (account_id = ? OR account_id IN ({OWNED_SCOPE_MEMBERS}))"
+                ))
+                .bind(key_id_val)
+                .bind(account_id_val)
+                .bind(account_id_val)
+                .execute(&self.pool)
+                .await
+                .map(|r| r.rows_affected() > 0)
+                .map_err(RepoError::from)
             })
         })
+    }
+
+    fn can_issue_for(&self, owner_id: &Id, account_id: &Id) -> Result<bool, RepoError> {
+        if owner_id == account_id {
+            return Ok(true);
+        }
+        let owner = i64::from(*owner_id);
+        let user = i64::from(*account_id);
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async {
+                sqlx::query_scalar::<_, bool>(&format!(
+                    "SELECT EXISTS (SELECT 1 FROM account
+                                    WHERE account_id = ? AND kind = 'agent'
+                                      AND account_id IN ({OWNED_SCOPE_MEMBERS}))"
+                ))
+                .bind(user)
+                .bind(owner)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(RepoError::from)
+            })
+        })
+    }
+
+    fn create_agent(&self, owner_id: &Id, username: &str) -> Result<Account, RepoError> {
+        let owner = i64::from(*owner_id);
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async {
+                let mut tx = self.pool.begin().await.map_err(RepoError::from)?;
+                let home: Option<i64> = sqlx::query_scalar(
+                    "SELECT scope_id FROM scope_member WHERE account_id = ? AND role = 'owner'
+                     ORDER BY scope_id LIMIT 1",
+                )
+                .bind(owner)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(RepoError::from)?;
+                let home = home.ok_or(RepoError::NotFound)?;
+                let row = sqlx::query_as::<_, AccountRow>(
+                    "INSERT INTO account (username, email, password, given_name, surname, kind)
+                     VALUES (?1, ?1 || '@agent.invalid', '!', ?1, '', 'agent')
+                     RETURNING account_id, username, email, given_name, surname, settings,
+                               0 AS has_api_key",
+                )
+                .bind(username)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(RepoError::from)?;
+                sqlx::query("INSERT INTO scope_member (scope_id, account_id, role) VALUES (?, ?, 'editor')")
+                    .bind(home)
+                    .bind(row.account_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(RepoError::from)?;
+                tx.commit().await.map_err(RepoError::from)?;
+                row_to_account(row)
+            })
+        })
+    }
+
+    fn list_agents(&self, owner_id: &Id) -> Result<Vec<AgentUserDto>, RepoError> {
+        let owner = i64::from(*owner_id);
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async {
+                let rows: Vec<(i64, String, String)> = sqlx::query_as(&format!(
+                    "SELECT a.account_id, a.username, datetime(a.created_on, 'unixepoch')
+                     FROM account a
+                     WHERE a.kind = 'agent' AND a.account_id IN ({OWNED_SCOPE_MEMBERS})
+                     ORDER BY a.username"
+                ))
+                .bind(owner)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(RepoError::from)?;
+                Ok(rows
+                    .into_iter()
+                    .map(|(account_id, username, created_at)| AgentUserDto {
+                        account_id,
+                        username,
+                        created_at,
+                    })
+                    .collect())
+            })
+        })
+    }
+
+    fn rules_user(&self, scope_id: &Id) -> Result<Id, RepoError> {
+        let scope = i64::from(*scope_id);
+        let id = tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async {
+                let mut tx = self.pool.begin().await.map_err(RepoError::from)?;
+                let found: Option<i64> = sqlx::query_scalar(
+                    "SELECT a.account_id FROM account a
+                     JOIN scope_member m ON m.account_id = a.account_id
+                     WHERE m.scope_id = ? AND a.kind = 'rules'
+                     ORDER BY a.account_id LIMIT 1",
+                )
+                .bind(scope)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(RepoError::from)?;
+                if let Some(id) = found {
+                    return Ok(id);
+                }
+                let id: i64 = sqlx::query_scalar(
+                    "INSERT INTO account (username, email, password, given_name, surname, kind)
+                     SELECT 'Rules (' || substr(name, 1, 21) || ')',
+                            'rules-' || scope_id || '@rules.invalid', '!', 'Rules', '', 'rules'
+                     FROM scope WHERE scope_id = ?
+                     RETURNING account_id",
+                )
+                .bind(scope)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(RepoError::from)?;
+                sqlx::query("INSERT INTO scope_member (scope_id, account_id, role) VALUES (?, ?, 'editor')")
+                    .bind(scope)
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(RepoError::from)?;
+                tx.commit().await.map_err(RepoError::from)?;
+                Ok::<i64, RepoError>(id)
+            })
+        })?;
+        Id::try_from(id).map_err(|e| RepoError::DatabaseError { err: e.to_string() })
     }
 
     fn update_settings(

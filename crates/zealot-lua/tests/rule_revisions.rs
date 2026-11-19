@@ -1,5 +1,6 @@
 //! Z-E17-002: a rule's writes are recorded as that rule's, and an event rule
-//! sees the time the edit was made, not the time it runs.
+//! sees the time the edit was made, not the time it runs. Rules write as
+//! their scope's rules user (Z-E17-004).
 
 use std::sync::{Arc, Mutex};
 
@@ -132,6 +133,11 @@ async fn rule_writes_record_the_rule_and_use_the_edit_time() {
         .collect();
     assert_eq!(by_rule.len(), 1, "{history:?}");
     assert_eq!(by_rule[0].rule_id, Some(i64::from(rule.rule_id)));
+    // ...and written by the scope's rules user, not the rule's creator.
+    let home = repos.scope.get_home_scope(&me.account_id).unwrap().unwrap();
+    let rules_user = repos.account.rules_user(&home.scope_id).unwrap();
+    assert_ne!(rules_user, me.account_id);
+    assert_eq!(by_rule[0].account_id, Some(rules_user));
     assert!(
         history
             .iter()

@@ -372,7 +372,7 @@ impl ItemRepo for ItemPostgresRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 let row = sqlx::query_as::<_, ItemRow>(
                     "INSERT INTO item (title, content, account_id, scope_id)
-                     VALUES ($1, $2, $3, (SELECT scope_id FROM scope_member WHERE account_id = $3 AND role = 'owner' ORDER BY scope_id LIMIT 1))
+                     VALUES ($1, $2, $3, (SELECT scope_id FROM scope_member WHERE account_id = $3 AND role IN ('owner', 'editor') ORDER BY role = 'owner' DESC, scope_id LIMIT 1))
                      RETURNING item_id, title, content, extract(epoch from created_at)::bigint AS created_at, extract(epoch from updated_at)::bigint AS updated_at",
                 )
                 .bind(&title)

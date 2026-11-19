@@ -103,20 +103,26 @@ impl AuthService {
         }
 
         let key_hash = Self::hash_token(key);
-        let account =
+        let found =
             self.repo
                 .get_account_by_api_key(&key_hash)
                 .map_err(|_| ServiceError::DomainError {
                     err: AuthError::ServerError,
                 })?;
 
-        let Some(account) = account else {
+        // A revoked key is deleted, so it finds nothing here.
+        let Some((account, key)) = found else {
             return Err(ServiceError::DomainError {
                 err: Self::invalid_api_key_error(),
             });
         };
+        if let Err(e) = self.repo.touch_api_key(&key.api_key_id) {
+            tracing::warn!(api_key_id = ?key.api_key_id, %e, "failed to note key use");
+        }
 
-        Ok(Self::actor_from_account(account, AuthSource::ApiKey))
+        let mut actor = Self::actor_from_account(account, AuthSource::ApiKey);
+        actor.device = Some(key.device);
+        Ok(actor)
     }
 
     pub async fn authenticate_session(
@@ -148,6 +154,7 @@ impl AuthService {
         Actor {
             account: None,
             source: AuthSource::Anonymous,
+            device: None,
         }
     }
 
@@ -276,6 +283,7 @@ impl AuthService {
         Actor {
             account: Some(account),
             source,
+            device: None,
         }
     }
 

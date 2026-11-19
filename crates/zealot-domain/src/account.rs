@@ -16,10 +16,37 @@ pub struct Account {
     pub has_api_key: bool,
 }
 
+/// A key: one user on one device (Sync v2, Spec R20a). The Devices list
+/// shows these.
 #[derive(Debug, Clone)]
 pub struct ApiKeyRecord {
     pub api_key_id: Id,
-    pub label: String,
+    pub account_id: Id,
+    pub username: String,
+    /// `person`, `agent` or `rules`.
+    pub user_kind: String,
+    pub device: String,
+    pub created_at: String,
+    /// When the key last authenticated a request, at most a minute stale.
+    pub last_used_at: Option<String>,
+}
+
+/// How a new key takes its device name when the user already has a key there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyIssue {
+    /// Issued for a named device: the old key there is revoked.
+    Replace,
+    /// Made at sign-in, where the name is the client's generic one
+    /// ("Desktop"): the new key takes the next free name ("Desktop 2"), so
+    /// signing in on one machine never signs out another.
+    NewDevice,
+}
+
+/// An agent user (kind agent) and its role in the owner's scopes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentUserDto {
+    pub account_id: i64,
+    pub username: String,
     pub created_at: String,
 }
 
@@ -41,14 +68,23 @@ pub struct AccountDto {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiKeyRecordDto {
     pub api_key_id: i64,
+    pub account_id: i64,
+    pub username: String,
+    pub user_kind: String,
+    pub device: String,
+    /// The device name, under its old name for older clients.
     pub label: String,
     pub created_at: String,
+    pub last_used_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateApiKeyResponseDto {
     pub key: String,
     pub api_key_id: i64,
+    /// The device name the key ended up with (it may have gained a number).
+    #[serde(default)]
+    pub device: String,
     pub label: String,
     pub created_at: String,
 }
@@ -156,8 +192,13 @@ impl From<ApiKeyRecord> for ApiKeyRecordDto {
     fn from(r: ApiKeyRecord) -> Self {
         Self {
             api_key_id: r.api_key_id.into(),
-            label: r.label,
+            account_id: r.account_id.into(),
+            username: r.username,
+            user_kind: r.user_kind,
+            label: r.device.clone(),
+            device: r.device,
             created_at: r.created_at,
+            last_used_at: r.last_used_at,
         }
     }
 }

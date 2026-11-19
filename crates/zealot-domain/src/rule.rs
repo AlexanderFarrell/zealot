@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone)]
 pub struct Rule {
     pub rule_id: Id,
+    /// Who created the rule. Its runs write as the scope's rules user.
     pub account_id: Id,
+    pub scope_id: Id,
     pub name: String,
     pub description: String,
     pub trigger: TriggerKind,
