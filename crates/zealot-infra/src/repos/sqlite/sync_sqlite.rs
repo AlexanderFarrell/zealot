@@ -129,8 +129,90 @@ impl SyncRepo for SyncSqliteRepo {
             sqlx::query("UPDATE id_lease SET state = 'used' WHERE state IN ('queued', 'active')")
                 .execute(&mut *tx)
                 .await?;
+            // Devices may claim what the dead hub issued below this (R19).
+            sqlx::query("UPDATE id_counter SET promoted_floor = next_id WHERE id = 1")
+                .execute(&mut *tx)
+                .await?;
+            // Each scope's sequence jumps too, so a device that pulled past
+            // this copy still pulls everything the new hub numbers.
+            sqlx::query("UPDATE scope SET promoted_seq = seq, seq = seq + ?")
+                .bind(jump)
+                .execute(&mut *tx)
+                .await?;
+            // What this copy wrote and never pushed is now the hub's record.
+            sqlx::query(
+                "UPDATE revision SET state = 'accepted', session_open = 0,
+                     hub_seq = n.s, base_seq = COALESCE(revision.base_seq, n.s - 1)
+                 FROM (SELECT r.revision_id,
+                              sc.seq + ROW_NUMBER() OVER (PARTITION BY r.scope_id ORDER BY r.revision_id) AS s
+                       FROM revision r JOIN scope sc ON sc.scope_id = r.scope_id
+                       WHERE r.state = 'pending') AS n
+                 WHERE revision.revision_id = n.revision_id",
+            )
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "UPDATE scope SET seq = MAX(seq, COALESCE(
+                     (SELECT MAX(hub_seq) FROM revision WHERE revision.scope_id = scope.scope_id), 0))",
+            )
+            .execute(&mut *tx)
+            .await?;
             tx.commit().await?;
             Ok(next)
+        })
+    }
+
+    fn promoted_floor(&self) -> Result<Option<i64>, RepoError> {
+        block(async {
+            Ok(sqlx::query_scalar("SELECT promoted_floor FROM id_counter WHERE id = 1")
+                .fetch_one(&self.pool)
+                .await?)
+        })
+    }
+
+    fn scope_promoted_seq(&self, scope_id: &Id) -> Result<Option<i64>, RepoError> {
+        block(async {
+            Ok(sqlx::query_scalar::<_, Option<i64>>("SELECT promoted_seq FROM scope WHERE scope_id = ?")
+                .bind(i64::from(*scope_id))
+                .fetch_optional(&self.pool)
+                .await?
+                .flatten())
+        })
+    }
+
+    fn claim_lease(
+        &self,
+        account_id: &Id,
+        device: &str,
+        start_id: i64,
+        end_id: i64,
+    ) -> Result<(), RepoError> {
+        block(async {
+            sqlx::query(
+                "INSERT INTO id_lease (start_id, end_id, account_id, device, state)
+                 VALUES (?, ?, ?, ?, 'issued')",
+            )
+            .bind(start_id)
+            .bind(end_id)
+            .bind(i64::from(*account_id))
+            .bind(device)
+            .execute(&self.pool)
+            .await?;
+            Ok(())
+        })
+    }
+
+    fn retire_leases(&self) -> Result<(), RepoError> {
+        block(async {
+            let mut tx = self.pool.begin().await?;
+            sqlx::query("UPDATE id_lease SET state = 'used' WHERE state IN ('queued', 'active')")
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("UPDATE id_counter SET next_id = 0, end_id = 0 WHERE id = 1 AND role = 'replica'")
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            Ok(())
         })
     }
 

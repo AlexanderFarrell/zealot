@@ -161,6 +161,22 @@ pub trait SyncRepo: Debug + Send + Sync {
     /// Every lease, oldest first.
     fn list_leases(&self) -> Result<Vec<IdLease>, RepoError>;
 
+    /// On a promoted hub: its first own ID. The dead hub issued every ID
+    /// below it. `None` on a hub that was never promoted.
+    fn promoted_floor(&self) -> Result<Option<i64>, RepoError>;
+
+    /// On a promoted hub: the scope's sequence when the copy was promoted.
+    fn scope_promoted_seq(&self, scope_id: &Id) -> Result<Option<i64>, RepoError>;
+
+    /// On a promoted hub: record a range the dead hub issued, as issued to
+    /// this user's device, so its creations in that range push.
+    fn claim_lease(&self, account_id: &Id, device: &str, start_id: i64, end_id: i64)
+    -> Result<(), RepoError>;
+
+    /// On a replica re-pointing to a new hub: its leases are used and it
+    /// has no IDs until the new hub's first lease.
+    fn retire_leases(&self) -> Result<(), RepoError>;
+
     /// The system item types (no scope), by ID and name.
     fn system_types(&self) -> Result<Vec<SystemRow>, RepoError>;
 

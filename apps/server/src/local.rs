@@ -16,11 +16,14 @@ use zealot_api::hub_client::{self, HttpHub, ReplicaConfig};
 use zealot_app::{
     config::ZealotConfig,
     ports::{ZealotPorts, events::NoopEventPort, rule_runner::NoopRuleRunner},
-    services::ZealotServices,
+    services::{ZealotServices, sync::HubPort},
 };
+use zealot_app::ports::password::PasswordPort;
 use zealot_domain::account::KeyIssue;
 use zealot_infra::{
-    ports::{media::filesystem::MediaFilesystemPort, password::bcrypt_password::BcryptPasswordPort},
+    ports::{
+        media::filesystem::MediaFilesystemPort, password::bcrypt_password::BcryptPasswordPort,
+    },
     repos::get_repo_from_config,
 };
 
@@ -105,7 +108,10 @@ pub async fn init_standalone(config: &ZealotConfig, username: &str) -> Result<()
         .await
         .map_err(|e| format!("could not create the local user: {e}"))?;
     let token = local_token(&services, username, "local")?;
-    println!("standalone notebook for {username} in {}", config.db_filename);
+    println!(
+        "standalone notebook for {username} in {}",
+        config.db_filename
+    );
     println!("local token for {username}: {token}");
     Ok(())
 }
@@ -123,15 +129,20 @@ pub struct Init {
 pub async fn init(config: &ZealotConfig, args: Init) -> Result<(), String> {
     let path = ReplicaConfig::path_for(&config.db_filename);
     if path.exists() {
-        return Err(format!("{} exists: this is already a replica", path.display()));
+        return Err(format!(
+            "{} exists: this is already a replica",
+            path.display()
+        ));
     }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let password = match std::env::var("ZEALOT_HUB_PASSWORD") {
         Ok(p) if !p.is_empty() => p,
-        _ => rpassword::prompt_password(format!("Password for {} on {}: ", args.username, args.hub))
-            .map_err(|e| e.to_string())?,
+        _ => {
+            rpassword::prompt_password(format!("Password for {} on {}: ", args.username, args.hub))
+                .map_err(|e| e.to_string())?
+        }
     };
     let (account_id, key) =
         hub_client::sign_in(&args.hub, &args.username, &password, &args.device).await?;
@@ -155,9 +166,15 @@ pub async fn init(config: &ZealotConfig, args: Init) -> Result<(), String> {
 
     let token = local_token(&services, &args.username, "local")?;
     for scope in &scopes {
-        println!("holding scope {} ({}) as {}", scope.scope_id, scope.name, scope.role);
+        println!(
+            "holding scope {} ({}) as {}",
+            scope.scope_id, scope.name, scope.role
+        );
     }
-    println!("replica of {} as device {:?}", replica.hub_url, replica.device);
+    println!(
+        "replica of {} as device {:?}",
+        replica.hub_url, replica.device
+    );
     println!("local token for {}: {token}", args.username);
     Ok(())
 }
@@ -172,11 +189,15 @@ pub async fn add_key(config: &ZealotConfig, username: &str, key: &str) -> Result
         .account
         .get_account_by_username(username)
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("no user {username:?} here; they arrive with the scope from the hub"))?;
+        .ok_or_else(|| {
+            format!("no user {username:?} here; they arrive with the scope from the hub")
+        })?;
     let account_id = i64::from(account.account_id);
     let owner = hub_client::whoami(&replica.hub_url, key).await?;
     if owner != account_id {
-        return Err(format!("that key belongs to user {owner} on the hub, not {username}"));
+        return Err(format!(
+            "that key belongs to user {owner} on the hub, not {username}"
+        ));
     }
     replica.keys(&path)?.set(account_id, key)?;
     replica.add_user(account_id, username);
@@ -239,5 +260,358 @@ pub fn keep_all_media(config: &ZealotConfig, keep: bool) -> Result<(), String> {
         "keep all media: {}; restart the daemon to apply",
         if keep { "on" } else { "off" }
     );
+    Ok(())
+}
+
+pub struct Join {
+    pub hub: String,
+    pub username: String,
+    pub device: String,
+    pub key_store: String,
+    /// `local=hub` pairs: a local user who is an existing hub user.
+    pub maps: Vec<String>,
+    /// The local person signing in, when the notebook has more than one.
+    pub local_user: Option<String>,
+}
+
+/// Sibling files of a SQLite database: itself, its WAL and shared memory.
+fn db_files(db: &Path) -> Vec<(PathBuf, String)> {
+    ["", "-wal", "-shm"]
+        .iter()
+        .map(|s| (PathBuf::from(format!("{}{s}", db.display())), s.to_string()))
+        .collect()
+}
+
+fn move_db(from: &Path, to: &Path) -> Result<(), String> {
+    for (src, suffix) in db_files(from) {
+        if src.exists() {
+            let dst = PathBuf::from(format!("{}{suffix}", to.display()));
+            std::fs::rename(&src, &dst)
+                .map_err(|e| format!("moving {} to {}: {e}", src.display(), dst.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// A standalone notebook joins a hub (Spec R19a, S6). Each local scope
+/// uploads as a new scope the hub user owns, renumbered into the hub's IDs.
+/// This folder then becomes an ordinary replica of the hub: the old database
+/// stays beside it as `zealot.db.pre-join`, and its history is copied over,
+/// renumbered and by the hub users the local users became.
+pub async fn join(config: &ZealotConfig, args: Join) -> Result<(), String> {
+    let path = ReplicaConfig::path_for(&config.db_filename);
+    if path.exists() {
+        return Err(format!(
+            "{} exists: this is already a replica",
+            path.display()
+        ));
+    }
+    let db = PathBuf::from(&config.db_filename);
+    let kept = PathBuf::from(format!("{}.pre-join", db.display()));
+    let joining = PathBuf::from(format!("{}.joining", db.display()));
+    for p in [&kept, &joining] {
+        if p.exists() {
+            return Err(format!(
+                "{} exists from an earlier join; move it away first",
+                p.display()
+            ));
+        }
+    }
+    let mut maps = std::collections::HashMap::new();
+    for pair in &args.maps {
+        let (local, hub) = pair
+            .split_once('=')
+            .ok_or_else(|| format!("--map takes local=hub, got {pair:?}"))?;
+        maps.insert(local.to_string(), hub.to_string());
+    }
+
+    // The notebook as it stands.
+    let old = services(config).await?;
+    let person = local_person(&old, args.local_user.as_deref())?;
+    let requests = tokio::task::block_in_place(|| old.sync.join_requests(&person, &maps))
+        .map_err(|e| e.to_string())?;
+    if requests.is_empty() {
+        return Err(format!("{} belongs to no scope here", person.username));
+    }
+
+    let password = match std::env::var("ZEALOT_HUB_PASSWORD") {
+        Ok(p) if !p.is_empty() => p,
+        _ => {
+            rpassword::prompt_password(format!("Password for {} on {}: ", args.username, args.hub))
+                .map_err(|e| e.to_string())?
+        }
+    };
+    let (account_id, key) =
+        hub_client::sign_in(&args.hub, &args.username, &password, &args.device).await?;
+    let hub_url = args.hub.trim_end_matches('/').to_string();
+    let hub = HttpHub::new(&hub_url, vec![(account_id, key.clone())])?;
+
+    let mut joined = Vec::new();
+    for (scope, request) in requests {
+        let rows = request.rows.len();
+        let response = tokio::task::block_in_place(|| hub.join(&request))
+            .map_err(|e| format!("the hub refused the join: {e}"))?;
+        println!(
+            "scope {:?}: {rows} rows are scope {} on the hub",
+            request.name, response.scope.scope_id
+        );
+        joined.push((scope, response));
+    }
+
+    // Rebuild this folder as a replica, beside the old database.
+    let mut new_config = config.clone();
+    new_config.db_filename = joining.to_string_lossy().into_owned();
+    let rebuilt = services(&new_config).await?;
+    let failed = |e: String| {
+        format!(
+            "{e}\nThe hub has the notebook now; {} is untouched. Set up this device again with \
+             `zealot-server replica init` into an empty folder.",
+            db.display()
+        )
+    };
+    tokio::task::block_in_place(|| -> Result<(), String> {
+        rebuilt.sync.bootstrap(&hub).map_err(|e| e.to_string())?;
+        for (scope, response) in &joined {
+            let kept = rebuilt
+                .sync
+                .adopt_history(&old.sync, scope, response)
+                .map_err(|e| e.to_string())?;
+            println!("kept {kept} revisions of history");
+            if !response.flagged_rules.is_empty() {
+                println!(
+                    "{} rule(s) name old IDs; they are listed in Conflicts to check",
+                    response.flagged_rules.len()
+                );
+            }
+        }
+        Ok(())
+    })
+    .map_err(failed)?;
+
+    // Media: files live under the user's name, which may change.
+    let media = PathBuf::from(&config.media_path);
+    if person.username != args.username {
+        let (from, to) = (media.join(&person.username), media.join(&args.username));
+        if from.exists() && !to.exists() {
+            std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
+        }
+    }
+    let sent = tokio::task::block_in_place(|| rebuilt.sync.send_media(&hub))
+        .map_err(|e| failed(e.to_string()))?;
+    if sent > 0 {
+        println!("sent {sent} media files to the hub");
+    }
+
+    let mut replica = ReplicaConfig {
+        hub_url,
+        device: args.device.clone(),
+        key_store: args.key_store,
+        users: Vec::new(),
+        keep_all_media: false,
+    };
+    replica.add_user(account_id, &args.username);
+    replica.keys(&path)?.set(account_id, &key)?;
+    let token = local_token(&rebuilt, &args.username, "local")?;
+    drop(old);
+    drop(rebuilt);
+    move_db(&db, &kept)?;
+    move_db(&joining, &db)?;
+    replica.save(&path)?;
+
+    for (_, response) in &joined {
+        for (local, hub_user) in &response.accounts {
+            if *local != i64::from(person.account_id) && *hub_user != account_id {
+                println!(
+                    "local user {local} is hub user {hub_user}; give them a key here with `replica add-key`"
+                );
+            }
+        }
+    }
+    println!("the old database is kept as {}", kept.display());
+    println!(
+        "replica of {} as device {:?}",
+        replica.hub_url, replica.device
+    );
+    println!("local token for {}: {token}", args.username);
+    Ok(())
+}
+
+/// The local person who joins: the one named, or the person who owns a
+/// scope here when there is just one.
+fn local_person(
+    services: &ZealotServices,
+    named: Option<&str>,
+) -> Result<zealot_domain::account::Account, String> {
+    let accounts = &services.repos.account;
+    if let Some(name) = named {
+        return accounts
+            .get_account_by_username(name)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("no user {name:?} here"));
+    }
+    let mut owners = Vec::new();
+    for scope in services
+        .repos
+        .sync
+        .list_scope_ids()
+        .map_err(|e| e.to_string())?
+    {
+        let scope = zealot_domain::common::id::Id::try_from(scope).map_err(|e| e.to_string())?;
+        for m in services
+            .repos
+            .scope
+            .list_members(&scope)
+            .map_err(|e| e.to_string())?
+        {
+            if m.role == zealot_domain::scope::ScopeRole::Owner
+                && m.kind == zealot_domain::scope::UserKind::Person
+                && !owners.contains(&m.username)
+            {
+                owners.push(m.username);
+            }
+        }
+    }
+    match owners.as_slice() {
+        [one] => accounts
+            .get_account_by_username(one)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("no user {one:?} here")),
+        [] => Err("this notebook has no owner to join as; run `local init` first".into()),
+        many => Err(format!(
+            "several people here ({}); pick one with --local-user",
+            many.join(", ")
+        )),
+    }
+}
+
+/// A password from ZEALOT_HUB_PASSWORD, or asked for twice.
+fn new_password(prompt: &str) -> Result<String, String> {
+    if let Ok(p) = std::env::var("ZEALOT_HUB_PASSWORD")
+        && !p.is_empty()
+    {
+        return Ok(p);
+    }
+    let first = rpassword::prompt_password(prompt).map_err(|e| e.to_string())?;
+    let again = rpassword::prompt_password("Again: ").map_err(|e| e.to_string())?;
+    if first != again {
+        return Err("the passwords differ".into());
+    }
+    if first.len() < 8 {
+        return Err("use at least 8 characters".into());
+    }
+    Ok(first)
+}
+
+fn set_password(services: &ZealotServices, username: &str, password: &str) -> Result<(), String> {
+    let account = services
+        .repos
+        .account
+        .get_account_by_username(username)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("no user {username:?} here"))?;
+    let hash = BcryptPasswordPort::new()
+        .hash_password(password)
+        .map_err(|e| format!("{e:?}"))?;
+    services
+        .repos
+        .account
+        .set_password_hash(&account.account_id, &hash)
+        .map_err(|e| e.to_string())
+}
+
+/// Make this replica the hub, after its hub was lost (Spec R19, S4). Run it
+/// on a copy of the replica's data folder on the new server. The ID counter
+/// jumps past anything the dead hub could have issued, what this copy never
+/// pushed becomes the hub's record, and `username` gets a password to sign
+/// in with. Every device signs in again (`replica repoint`).
+pub async fn promote(config: &ZealotConfig, username: &str) -> Result<(), String> {
+    let (path, replica) = replica_config(config)?.ok_or("this data folder is not a replica")?;
+    let services = services(config).await?;
+    let account = services
+        .repos
+        .account
+        .get_account_by_username(username)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("no user {username:?} here"))?;
+    let missing = tokio::task::block_in_place(|| services.sync.missing_media(&account)).map_err(|e| e.to_string())?;
+    if !missing.is_empty() {
+        println!(
+            "warning: {} media file(s) were never downloaded here and are not on this copy; \
+             turn on `replica keep-all-media` on devices that may be promoted",
+            missing.len()
+        );
+    }
+    let password = new_password(&format!("New hub password for {username}: "))?;
+    let floor = services.sync.promote().map_err(|e| e.to_string())?;
+    set_password(&services, username, &password)?;
+    let retired = path.with_file_name("replica.json.promoted");
+    std::fs::rename(&path, &retired).map_err(|e| e.to_string())?;
+    println!("this copy is now the hub in place of {}", replica.hub_url);
+    println!("new IDs start at {floor}; {username} can sign in with the new password");
+    println!(
+        "serve it: DATABASE=sqlite DB_FILENAME={} MEDIA_PATH={} PORT=8456 zealot-server",
+        config.db_filename, config.media_path
+    );
+    println!("then on each device: zealot-server replica repoint --hub <new hub URL>");
+    println!("other people need a password: zealot-server user set-password --username <them>");
+    Ok(())
+}
+
+/// Move this replica to a promoted hub (Spec R19, S4): sign in again, claim
+/// the ID ranges the dead hub gave it, take a lease from the new hub, queue
+/// what it pulled from the dead hub that the new hub lacks, then sync.
+pub async fn repoint(config: &ZealotConfig, hub_url: &str) -> Result<(), String> {
+    let (path, mut replica) = replica_config(config)?.ok_or("this server is not a replica")?;
+    let person = replica.users.first().cloned().ok_or("this replica has no user")?;
+    let password = match std::env::var("ZEALOT_HUB_PASSWORD") {
+        Ok(p) if !p.is_empty() => p,
+        _ => rpassword::prompt_password(format!("Password for {} on {hub_url}: ", person.username))
+            .map_err(|e| e.to_string())?,
+    };
+    let (account_id, key) =
+        hub_client::sign_in(hub_url, &person.username, &password, &replica.device).await?;
+    if account_id != person.account_id {
+        return Err(format!(
+            "{} is user {account_id} on {hub_url} but {} here; is that hub a copy of this one?",
+            person.username, person.account_id
+        ));
+    }
+    let hub = HttpHub::new(hub_url, vec![(account_id, key.clone())])?;
+    let services = services(config).await?;
+    let account = zealot_domain::common::id::Id::try_from(account_id).map_err(|e| e.to_string())?;
+    let report = tokio::task::block_in_place(|| services.sync.repoint(&hub, &account, &replica.device))
+        .map_err(|e| e.to_string())?;
+
+    let old_store = replica.keys(&path)?;
+    for user in &replica.users {
+        old_store.remove(user.account_id)?;
+    }
+    let others: Vec<String> = replica.users.iter().skip(1).map(|u| u.username.clone()).collect();
+    replica.hub_url = hub_url.trim_end_matches('/').to_string();
+    replica.users.truncate(1);
+    replica.keys(&path)?.set(account_id, &key)?;
+    replica.save(&path)?;
+
+    services.sync.set_hub(&replica.hub_url, Arc::new(hub));
+    let sync = tokio::task::block_in_place(|| services.sync.sync_configured()).map_err(|e| e.to_string())?;
+    println!(
+        "now a replica of {}: claimed {} ID range(s), re-sent {} row(s) the new hub lacked, \
+         pushed {}, pulled {}",
+        replica.hub_url, report.claimed, report.resent_rows, sync.pushed, sync.pulled
+    );
+    for name in others {
+        println!("{name} needs a new key from the new hub: replica add-key --username {name} --key <key>");
+    }
+    Ok(())
+}
+
+/// Give a person a new password, printed once (an operator command, for a
+/// promoted hub's other people).
+pub async fn user_set_password(config: &ZealotConfig, username: &str) -> Result<(), String> {
+    let services = services(config).await?;
+    let password = uuid::Uuid::new_v4().simple().to_string()[..16].to_string();
+    set_password(&services, username, &password)?;
+    println!("one-time password for {username}: {password}");
+    println!("they can change it after signing in");
     Ok(())
 }

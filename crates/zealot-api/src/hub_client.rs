@@ -15,9 +15,13 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use zealot_app::{
+    join::{JoinRequest, JoinResponse},
     repos::sync::{IdLease, LeaseState},
     services::sync::{HubError, HubPort},
-    sync::{PullPage, PushRequest, PushResponse, PushResult, ScopeSnapshot, WireChangeSet, WireScope},
+    sync::{
+        ClaimRequest, PullPage, PushRequest, PushResponse, PushResult, ScopeSnapshot, WireChangeSet,
+        WireScope,
+    },
 };
 
 /// File name of the replica config, beside the database.
@@ -124,8 +128,11 @@ impl KeychainStore {
     const SERVICE: &str = "Zealot hub key";
 
     fn entry(&self, account_id: i64) -> Result<keyring::Entry, String> {
-        keyring::Entry::new(Self::SERVICE, &format!("{} user {account_id}", self.hub_url))
-            .map_err(|e| e.to_string())
+        keyring::Entry::new(
+            Self::SERVICE,
+            &format!("{} user {account_id}", self.hub_url),
+        )
+        .map_err(|e| e.to_string())
     }
 }
 
@@ -366,6 +373,35 @@ impl HubPort for HttpHub {
             .map(|l| l.media_ids)
     }
 
+    fn join(&self, request: &JoinRequest) -> Result<JoinResponse, HubError> {
+        block(async {
+            let sent = self
+                .client
+                .post(format!("{}/sync/join", self.url))
+                .header("X-API-Key", &self.pull_key)
+                .json(request)
+                .send()
+                .await;
+            answer(sent).await
+        })
+    }
+
+    fn claim(&self, ranges: &[(i64, i64)]) -> Result<(), HubError> {
+        let body = ClaimRequest {
+            ranges: ranges.to_vec(),
+        };
+        block(async {
+            let sent = self
+                .client
+                .post(format!("{}/sync/claim", self.url))
+                .header("X-API-Key", &self.pull_key)
+                .json(&body)
+                .send()
+                .await;
+            answer::<serde_json::Value>(sent).await.map(|_| ())
+        })
+    }
+
     fn lease(&self) -> Result<IdLease, HubError> {
         let lease: WireLease = block(async {
             let sent = self
@@ -422,7 +458,10 @@ pub async fn sign_in(
 /// The account a hub key belongs to.
 pub async fn whoami(hub_url: &str, key: &str) -> Result<i64, String> {
     let response = reqwest::Client::new()
-        .get(format!("{}/auth/is_logged_in", hub_url.trim_end_matches('/')))
+        .get(format!(
+            "{}/auth/is_logged_in",
+            hub_url.trim_end_matches('/')
+        ))
         .header("X-API-Key", key)
         .send()
         .await

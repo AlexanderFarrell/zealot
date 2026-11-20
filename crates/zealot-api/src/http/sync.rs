@@ -11,8 +11,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use zealot_app::{
     app::AppState,
+    join::{JoinRequest, JoinResponse},
     services::sync::{HubError, PULL_PAGE, SyncError},
-    sync::{PullPage, PushRequest, PushResponse, ScopeSnapshot},
+    sync::{ClaimRequest, PullPage, PushRequest, PushResponse, ScopeSnapshot},
 };
 use zealot_domain::auth::Actor;
 
@@ -29,6 +30,11 @@ pub fn routes(state: AppState) -> Router<AppState> {
             "/push",
             post(push).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
         )
+        .route(
+            "/join",
+            post(join).layer(DefaultBodyLimit::max(512 * 1024 * 1024)),
+        )
+        .route("/claim", post(claim))
         .route("/pull", get(pull))
         .route("/run", post(run))
         .route("/status", get(status))
@@ -38,7 +44,9 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/media-missing", get(media_missing))
         .route(
             "/media/{id}",
-            get(media_get).put(media_put).layer(DefaultBodyLimit::max(1024 * 1024 * 1024)),
+            get(media_get)
+                .put(media_put)
+                .layer(DefaultBodyLimit::max(1024 * 1024 * 1024)),
         )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -63,7 +71,11 @@ fn sync_err(err: SyncError) -> HttpError {
         SyncError::NoDevice => HttpError::UserError {
             err: err.to_string(),
         },
-        SyncError::NotHub | SyncError::NotReplica | SyncError::NoHub | SyncError::NotEmpty => HttpError::Conflict {
+        SyncError::NotHub
+        | SyncError::NotReplica
+        | SyncError::NoHub
+        | SyncError::NotEmpty
+        | SyncError::Join(_) => HttpError::Conflict {
             message: err.to_string(),
         },
         SyncError::NotMember(_) => HttpError::Forbidden {
@@ -137,6 +149,37 @@ async fn push(
         .push(&account, actor.device.as_deref(), body.change_sets)
         .map_err(sync_err)?;
     Ok(Json(PushResponse { results }))
+}
+
+/// On the hub: a standalone install's scope, uploaded as a new scope the
+/// caller owns, renumbered into this hub's IDs (Spec R19a).
+async fn join(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    Json(body): Json<JoinRequest>,
+) -> Result<Json<JoinResponse>, HttpError> {
+    let account = require_account(&actor)?;
+    let sync = state.services.sync.clone();
+    let device = actor.device.clone();
+    let joined = tokio::task::block_in_place(|| sync.join(&account, device.as_deref(), body))
+        .map_err(sync_err)?;
+    Ok(Json(joined))
+}
+
+/// On a promoted hub: ID ranges the dead hub issued to the calling key's
+/// device, taken as issued here (Spec R19).
+async fn claim(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    Json(body): Json<ClaimRequest>,
+) -> Result<Json<Value>, HttpError> {
+    let account = require_account(&actor)?;
+    let claimed = state
+        .services
+        .sync
+        .claim_ids(&account, actor.device.as_deref(), &body.ranges)
+        .map_err(sync_err)?;
+    Ok(Json(json!({ "claimed": claimed })))
 }
 
 #[derive(Deserialize)]
@@ -218,8 +261,8 @@ async fn snapshot(
 ) -> Result<Json<ScopeSnapshot>, HttpError> {
     let account = require_account(&actor)?;
     let sync = state.services.sync.clone();
-    let snapshot = tokio::task::block_in_place(|| sync.snapshot(&account, params.scope))
-        .map_err(sync_err)?;
+    let snapshot =
+        tokio::task::block_in_place(|| sync.snapshot(&account, params.scope)).map_err(sync_err)?;
     Ok(Json(snapshot))
 }
 
