@@ -8,9 +8,12 @@ use zealot_domain::{
     media::{File, FileStat, MediaError},
 };
 
-use crate::ports::{
-    common::PortError,
-    media::{MediaError as PortMediaError, MediaPort},
+use crate::{
+    ports::{
+        common::PortError,
+        media::{MediaError as PortMediaError, MediaPort},
+    },
+    services::sync::{SyncError, SyncService},
 };
 
 // ─── Public types ─────────────────────────────────────────────────────────────
@@ -38,11 +41,32 @@ pub enum MediaServiceError {
 #[derive(Debug, Clone)]
 pub struct MediaService {
     port: Arc<dyn MediaPort>,
+    /// The media manifest (Sync v2, Design §5): every write is recorded, and
+    /// a replica fetches files it lists but doesn't hold.
+    manifest: Option<Arc<SyncService>>,
 }
 
 impl MediaService {
     pub fn new(port: &Arc<dyn MediaPort>) -> Self {
-        Self { port: port.clone() }
+        Self {
+            port: port.clone(),
+            manifest: None,
+        }
+    }
+
+    pub fn with_manifest(mut self, sync: &Arc<SyncService>) -> Self {
+        self.manifest = Some(Arc::clone(sync));
+        self
+    }
+
+    /// Record a change in the manifest. The file change already happened, so
+    /// a failure here is logged, not returned; the next scan repairs it.
+    fn record(&self, what: &str, f: impl FnOnce(&SyncService) -> Result<(), SyncError>) {
+        if let Some(sync) = &self.manifest
+            && let Err(err) = f(sync)
+        {
+            tracing::error!(%err, what, "media manifest not updated");
+        }
     }
 
     // ─── Queries ──────────────────────────────────────────────────────────────
@@ -61,6 +85,19 @@ impl MediaService {
         }
 
         let path = validated_path(rel_path)?;
+
+        // On a replica, a file the manifest lists comes from the hub on first
+        // open.
+        if let Some(sync) = &self.manifest
+            && !self.port.exists(&path, account)?
+        {
+            match sync.fetch_media(account, &path.to_string_lossy()) {
+                Ok(_) | Err(SyncError::NoHub) => {}
+                Err(err) => {
+                    tracing::warn!(%err, path = %path.display(), "media not fetched from the hub");
+                }
+            }
+        }
 
         // Try to download as a file first. If `None` is returned, it is a directory.
         match self.port.download(&path, account)? {
@@ -95,6 +132,8 @@ impl MediaService {
         match self.port.upload(&dest_path, &bytes, account)? {
             Some(stat) => {
                 tracing::info!(account_id = ?account.account_id, path = %dest_path.display(), bytes = bytes.len(), "media uploaded");
+                let rel = dest_path.to_string_lossy().replace('\\', "/");
+                self.record("upload", |s| s.media_written(account, &rel, &bytes));
                 Ok(stat)
             }
             None => Err(MediaServiceError::NotFound),
@@ -158,6 +197,11 @@ impl MediaService {
 
         self.port.rename(&old_path, &new_path, account)?;
         tracing::info!(account_id = ?account.account_id, old = %old_path.display(), new = %new_path.display(), "media renamed");
+        let (from, to) = (
+            old_path.to_string_lossy().replace('\\', "/"),
+            new_path.to_string_lossy().replace('\\', "/"),
+        );
+        self.record("rename", |s| s.media_moved(account, &from, &to));
         Ok(())
     }
 
@@ -172,6 +216,8 @@ impl MediaService {
         let path = validated_path(rel_path)?;
         self.port.delete(&path, account)?;
         tracing::info!(account_id = ?account.account_id, path = %path.display(), "media deleted");
+        let rel = path.to_string_lossy().replace('\\', "/");
+        self.record("delete", |s| s.media_removed(account, &rel));
         Ok(())
     }
 }

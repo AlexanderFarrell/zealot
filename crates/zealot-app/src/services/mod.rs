@@ -80,7 +80,6 @@ impl ZealotServices {
         let statistic = Arc::new(StatisticService::new(&repos.statistic, &item));
         let time_block = Arc::new(TimeBlockService::new(&Arc::clone(&repos.time_block), &item));
 
-        let media = Arc::new(MediaService::new(&ports.media));
         let view = Arc::new(ViewService::new(&item));
         let history = Arc::new(HistoryService::new(
             &repos.revision,
@@ -96,7 +95,9 @@ impl ZealotServices {
             &repos.account,
             &item,
             &change_sets,
-        ));
+        )
+        .with_media(&ports.media));
+        let media = Arc::new(MediaService::new(&ports.media).with_manifest(&sync));
 
         Self {
             account: Arc::new(AccountService::new(&repos.account)),

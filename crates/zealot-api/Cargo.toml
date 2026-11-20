@@ -22,6 +22,7 @@ docx-rs = "0.4"
 
 tracing.workspace = true
 reqwest.workspace = true
+keyring = { version = "3", features = ["apple-native", "sync-secret-service", "crypto-rust"] }
 tower-http.workspace = true
 
 zealot-domain = {"path" = "../zealot-domain"}

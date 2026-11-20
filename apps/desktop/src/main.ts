@@ -1,9 +1,10 @@
 import 'dockview-core/dist/styles/dockview.css';
-import { Events, Popups } from '@websoil/engine';
+import { Events, Popups, registerSettingsSection } from '@websoil/engine';
 import { DesktopClient } from './desktop_client';
 import { DesktopLoginScreen } from './screens/desktop_login_screen';
 import { ConnectionSetupScreen } from './screens/connection_setup_screen';
-import { tryLoadCredentials, completeLoginWithKey, logout, getAPI } from './desktop_core';
+import { tryLoadCredentials, completeLoginWithKey, completeLocalLogin, isLocalMode, logout, getAPI } from './desktop_core';
+import { LocalServer, LocalServerSettings, errorText, type LocalConnection } from './local_server';
 import { installFetchOverride } from './desktop_fetch';
 
 // Mark the document so CSS can distinguish Tauri native app from browser.
@@ -22,8 +23,28 @@ window.addEventListener('unhandledrejection', (e) => {
 const appEl = document.querySelector<HTMLDivElement>('#app')!;
 appEl.innerHTML = '';
 
+/** Settings → Local server, and the connection after a restart (the port can change). */
+function enableLocalSettings(): void {
+    registerSettingsSection({ key: 'local', label: 'Local server', create: () => new LocalServerSettings() });
+    LocalServerSettings.onConnection = (c: LocalConnection) => void completeLocalLogin(c.url, c.token);
+}
+
 async function boot(): Promise<void> {
     appEl.innerHTML = '';
+
+    // Local mode: the server is this app's child, so start it first. Remote
+    // mode never starts it.
+    if (isLocalMode()) {
+        try {
+            const connection = await LocalServer.start();
+            await completeLocalLogin(connection.url, connection.token);
+            enableLocalSettings();
+            showDirectApp();
+        } catch (err) {
+            showConnectionSetup(`The local server didn't start: ${errorText(err)}`);
+        }
+        return;
+    }
 
     const hasCredentials = await tryLoadCredentials();
 
@@ -51,13 +72,21 @@ async function boot(): Promise<void> {
     showDirectApp();
 }
 
-function showConnectionSetup(): void {
+function showConnectionSetup(error?: string): void {
     const setup = new ConnectionSetupScreen();
     setup.init({
         onComplete: () => {
             appEl.innerHTML = '';
             showAuthPhase();
         },
+        onLocalReady: (connection) => {
+            void completeLocalLogin(connection.url, connection.token).then(() => {
+                enableLocalSettings();
+                appEl.innerHTML = '';
+                showDirectApp();
+            });
+        },
+        error,
     });
     appEl.appendChild(setup);
 }

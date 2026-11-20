@@ -49,8 +49,24 @@ export async function completeLoginWithKey(key: string, id: number): Promise<voi
     _apiKeyId = id;
 }
 
+/**
+ * Local mode: use the local server's token. It lives in the OS keychain
+ * (the Tauri side keeps it) and is never revoked on sign-out.
+ */
+export async function completeLocalLogin(url: string, token: string): Promise<void> {
+    await initWithServerUrl(url, 'local');
+    localStorage.setItem(KEY_API_KEY, token);
+    localStorage.removeItem(KEY_API_KEY_ID);
+    SetApiKey(token);
+    _apiKeyId = null;
+}
+
+export function isLocalMode(): boolean {
+    return localStorage.getItem(KEY_DESKTOP_MODE) === 'local';
+}
+
 export async function logout(): Promise<void> {
-    if (_api && _apiKeyId != null) {
+    if (_api && _apiKeyId != null && !isLocalMode()) {
         try {
             await _api.Auth.deleteApiKey(_apiKeyId);
         } catch {

@@ -14,6 +14,7 @@ const TABLE_LABELS: Record<string, string> = {
     item_type: 'Type · ',
     attribute_kind: 'Attribute · ',
     rule: 'Rule · ',
+    media_file: 'Media · ',
 };
 
 function reportText(r: SyncReport): string {

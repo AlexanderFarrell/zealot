@@ -18,10 +18,12 @@ pub enum SyncTable {
     ItemType,
     AttributeKind,
     Rule,
+    /// The media manifest (Design §5): a file's path, size and hash.
+    MediaFile,
 }
 
 impl SyncTable {
-    pub const ALL: [SyncTable; 8] = [
+    pub const ALL: [SyncTable; 9] = [
         SyncTable::Item,
         SyncTable::Comment,
         SyncTable::TimeBlock,
@@ -30,6 +32,7 @@ impl SyncTable {
         SyncTable::ItemType,
         SyncTable::AttributeKind,
         SyncTable::Rule,
+        SyncTable::MediaFile,
     ];
 
     /// The SQL table name, also stored in `revision.tbl`.
@@ -43,6 +46,7 @@ impl SyncTable {
             SyncTable::ItemType => "item_type",
             SyncTable::AttributeKind => "attribute_kind",
             SyncTable::Rule => "rule",
+            SyncTable::MediaFile => "media_file",
         }
     }
 

@@ -110,6 +110,8 @@ export {
 export type { DropZone } from './ui/drag_drop'
 export type { ContextAction } from './ui/context_menu'
 
+export { registerSettingsSection, getSettingsSections } from './ui/settings_sections';
+export type { SettingsExtension } from './ui/settings_sections';
 export type { Navigator, SettingsSection, PlannerView, TimeBlockView, AppLocation, LocationListener, TabHistoryController } from './ui/navigator'
 export type { ToolHost, ToolShowOptions, ToolView } from './ui/tool_host'
 export type { RightSidebarHost, SideViewMeta } from './ui/right_sidebar_host'

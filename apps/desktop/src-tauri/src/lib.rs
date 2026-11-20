@@ -1,3 +1,5 @@
+mod local_server;
+
 #[cfg(target_os = "macos")]
 use tauri::{
     Emitter,
@@ -280,9 +282,97 @@ fn open_popout<R: tauri::Runtime>(
     }
 }
 
+/// The local server's data folder for this build of the app.
+fn local_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> std::path::PathBuf {
+    local_server::data_dir(&app.config().identifier)
+}
+
+#[tauri::command(async)]
+fn local_server_info(
+    app: tauri::AppHandle,
+    server: tauri::State<'_, local_server::LocalServer>,
+) -> local_server::Info {
+    server.info(&local_dir(&app))
+}
+
+#[tauri::command(async)]
+fn local_server_setup(
+    app: tauri::AppHandle,
+    server: tauri::State<'_, local_server::LocalServer>,
+    mode: String,
+    username: String,
+    hub: Option<String>,
+    password: Option<String>,
+    device: Option<String>,
+) -> Result<(), String> {
+    let setup = match mode.as_str() {
+        "standalone" => local_server::Setup::Standalone { username },
+        "replica" => local_server::Setup::Replica {
+            hub: hub.ok_or("the hub's URL is missing")?,
+            username,
+            password: password.unwrap_or_default(),
+            device: device.filter(|d| !d.trim().is_empty()).unwrap_or_else(|| "Desktop".into()),
+        },
+        other => return Err(format!("unknown setup {other:?}")),
+    };
+    server.setup(&local_dir(&app), setup)
+}
+
+#[tauri::command(async)]
+fn local_server_start(
+    app: tauri::AppHandle,
+    server: tauri::State<'_, local_server::LocalServer>,
+) -> Result<local_server::Connection, String> {
+    server.start(&local_dir(&app))
+}
+
+#[tauri::command(async)]
+fn local_server_stop(server: tauri::State<'_, local_server::LocalServer>) {
+    server.stop();
+}
+
+#[tauri::command(async)]
+fn local_server_restart(
+    app: tauri::AppHandle,
+    server: tauri::State<'_, local_server::LocalServer>,
+) -> Result<local_server::Connection, String> {
+    server.restart(&local_dir(&app))
+}
+
+#[tauri::command(async)]
+fn local_server_backup(
+    app: tauri::AppHandle,
+    server: tauri::State<'_, local_server::LocalServer>,
+) -> Result<String, String> {
+    server.backup(&local_dir(&app))
+}
+
+#[tauri::command(async)]
+fn local_server_open_folder(app: tauri::AppHandle) -> Result<(), String> {
+    let dir = local_dir(&app);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    local_server::open_folder(&dir)
+}
+
+#[tauri::command(async)]
+fn local_server_logs(app: tauri::AppHandle) -> String {
+    local_server::log_tail(&local_dir(&app), 200)
+}
+
 pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_http::init())
+        .manage(local_server::LocalServer::default())
+        .invoke_handler(tauri::generate_handler![
+            local_server_info,
+            local_server_setup,
+            local_server_start,
+            local_server_stop,
+            local_server_restart,
+            local_server_backup,
+            local_server_open_folder,
+            local_server_logs,
+        ])
         // The main window is built here rather than from config ("create": false)
         // so it can handle window.open for popouts.
         .setup(|app| {
@@ -309,8 +399,15 @@ pub fn run() {
     });
 
     builder
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            // The local server lives as long as the app.
+            if let tauri::RunEvent::Exit = event {
+                use tauri::Manager;
+                app.state::<local_server::LocalServer>().stop();
+            }
+        });
 }
 
 #[cfg(test)]

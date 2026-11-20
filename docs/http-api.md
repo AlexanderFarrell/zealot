@@ -332,8 +332,14 @@ Sync v2 between a replica and its hub. Every synced row takes its ID from one co
 | `GET` | `/sync/counter` | This server's role and where its next ID comes from |
 | `POST` | `/sync/push` | Hub: take a replica's change sets, pushed under their author's key |
 | `GET` | `/sync/pull?scope=&after=&limit=` | Hub: accepted revisions of a scope after a sequence number |
+| `GET` | `/sync/scopes` | Hub: the scopes the caller belongs to |
+| `GET` | `/sync/snapshot?scope=` | Hub: everything in one scope, for a new replica |
 | `POST` | `/sync/run` | Replica: push pending changes to the hub, then pull |
+| `GET` | `/sync/status` | Replica: its hub and how the last sync went |
 | `GET` | `/sync/conflicts?limit=` | Lost and rejected edits in the caller's scopes, newest first |
+| `GET` | `/sync/media/{id}` | Hub: a media file's bytes, by manifest row |
+| `PUT` | `/sync/media/{id}` | Hub: a replica's bytes for a manifest row, checked against its hash |
+| `GET` | `/sync/media-missing` | Hub: manifest rows in the caller's scopes whose bytes it lacks |
 
 **POST /sync/lease** needs an API key, because a lease goes to that key's device; a browser session gets `400`. A replica answers `409`: only the hub issues leases. Concurrent requests never get overlapping blocks. IDs run from `start_id` up to, not including, `end_id`.
 
@@ -351,9 +357,19 @@ Sync v2 between a replica and its hub. Every synced row takes its ID from one co
 
 Accepted fields are applied as one change set by the author on the pushing device, at the edit's time, so event rules see when the edit was made. The answer lists, per change set, its `outcome` (`accepted`, `rejected`, `refused`), a `reason`, and per field its `outcome`, `hub_seq`, and the hub's `value` afterwards. The same push sent twice applies once.
 
-**GET /sync/pull** (hub, member of the scope) returns `{ "scope_id", "revisions", "seq" }`: accepted revisions numbered after `after`, in hub order, at most `limit` (default and maximum 500), and the scope's current sequence.
+**GET /sync/pull** (hub, member of the scope) returns `{ "scope_id", "revisions", "seq", "members" }`: accepted revisions numbered after `after`, in hub order, at most `limit` (default and maximum 500), the scope's current sequence, and its users (`account_id`, `username`, `email`, `given_name`, `surname`, `kind`, `role`; never passwords or keys). The replica keeps its users and roles the hub's.
 
-**POST /sync/run** (replica) pushes pending change sets in order, each user's under their own key, then pulls every scope it holds until caught up. The hub and keys come from the server's environment until the daemon keeps them (Z-E17-007): `ZEALOT_HUB_URL` and `ZEALOT_HUB_KEYS` (`<account id>=<key>`, comma separated; the first key pulls). Pulled revisions are applied in hub order and stored in the replica's history under the hub's numbers. **A field with a pending local edit keeps the local value**; that edit goes up next and the hub settles it. Where the hub holds something else after a push (merged, lost, rejected), the replica takes the hub's value; a rejected new row is deleted. Returns `{ "pushed", "accepted", "merged", "lost", "rejected", "held", "held_users", "pulled", "kept_local" }`. `held` counts change sets left pending because their user has no key here or the hub refused the key. On a hub it answers `409`.
+**GET /sync/scopes** (hub) returns `{ "scopes": [{ "scope_id", "name", "role" }] }`.
+
+**GET /sync/snapshot** (hub, member of the scope) returns `{ "scope", "seq", "members", "rows" }`: every row of the scope, deleted ones included, as `{ "table", "row_id", "fields", "times" }`, where `fields` are the synced fields as revisions carry them (system types and kinds named) and `times` an item's created and updated times in Unix seconds. `seq` is read first; an edit landing meanwhile is in the rows and is pulled again, which changes nothing. A new replica installs it with `zealot-server replica init`.
+
+**Moments on the wire** (comment `time`, statistic `occurred_at`, date attributes) are Unix seconds on both engines.
+
+**POST /sync/run** (replica) asks for a new lease when under half a lease of IDs is left, pushes pending change sets in order, each user's under their own key, then pulls every scope it holds until caught up. The hub and keys are the ones `zealot-server replica init` set up (`replica.json` beside the database, keys in the OS keychain); the daemon also runs this every few seconds by itself. Pulled revisions are applied in hub order and stored in the replica's history under the hub's numbers. **A field with a pending local edit keeps the local value**; that edit goes up next and the hub settles it. Where the hub holds something else after a push (merged, lost, rejected), the replica takes the hub's value; a rejected new row is deleted. Returns `{ "pushed", "accepted", "merged", "lost", "rejected", "held", "held_users", "pulled", "kept_local" }`. `held` counts change sets left pending because their user has no key here or the hub refused the key. On a hub it answers `409`; with no hub set up, `409` too.
+
+**GET /sync/status** returns `{ "role", "configured", "hub_url", "last_run", "last_ok", "last_error", "last_report", "ids_left" }` (times in milliseconds). A revoked key shows as `last_error` `"hub: refused: 401 ..."`; local work carries on.
+
+**Media** (Design §5). `media_file` is a synced manifest: one row per file with its `path` (relative to the scope owner's media folder), `size`, SHA-256 `hash` and `deleted`. Uploads, renames and deletes through `/media` record it; the hub also scans its media folder at start for files the manifest doesn't list. A replica pulls the manifest like any row. Bytes come from `GET /sync/media/{id}` on first open, or after each sync with "keep all media" on (`zealot-server replica keep-all-media on`, off by default), and are refused if they don't match the hash. Bytes made on a replica go up with `PUT /sync/media/{id}` after the row is pushed (editors and owners only; wrong bytes get `400`). A rename or delete that arrives by sync moves or removes the file; a changed hash removes the stale bytes until they are fetched again. Files of users who own no scope (agents) stay outside the manifest.
 
 **GET /sync/conflicts** returns `{ "entries": [{ "revision_id", "state": "lost" | "rejected", "table", "row_id", "item_id", "item_title", "field", "before", "after", "current", "user", "device", "edited_at" }] }`. `after` is the value that didn't land and `current` what the field holds now.
 

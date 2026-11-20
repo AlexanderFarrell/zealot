@@ -308,6 +308,56 @@ pub struct PullPage {
     pub revisions: Vec<WireRevision>,
     /// The scope's sequence on the hub when the page was read.
     pub seq: i64,
+    /// The scope's users now, so a replica knows every author it pulls
+    /// (Z-E17-007). Older hubs send none.
+    #[serde(default)]
+    pub members: Vec<WireMember>,
+}
+
+/// A user of a scope, as a replica needs it: who they are, never their
+/// password or keys.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WireMember {
+    pub account_id: i64,
+    pub username: String,
+    pub email: String,
+    pub given_name: String,
+    pub surname: String,
+    /// `person`, `agent` or `rules`.
+    pub kind: String,
+    /// `owner`, `editor` or `viewer`.
+    pub role: String,
+}
+
+/// A scope the caller belongs to on the hub.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WireScope {
+    pub scope_id: i64,
+    pub name: String,
+    pub role: String,
+}
+
+/// One row as a snapshot carries it: every synced field, system types and
+/// kinds by name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SnapshotRow {
+    pub table: String,
+    pub row_id: i64,
+    pub fields: serde_json::Map<String, Value>,
+    /// An item's created and updated times, Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub times: Option<(i64, i64)>,
+}
+
+/// Everything in one scope, for a new replica (Design §4 bootstrap): its
+/// users, its rows, deleted ones included, and the hub sequence they stand
+/// at. Revisions after `seq` come by pull.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScopeSnapshot {
+    pub scope: WireScope,
+    pub seq: i64,
+    pub members: Vec<WireMember>,
+    pub rows: Vec<SnapshotRow>,
 }
 
 /// A system type or kind reference in a field value, outgoing.

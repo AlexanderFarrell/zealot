@@ -22,5 +22,7 @@ sha2.workspace = true
 hex.workspace = true
 chrono.workspace = true
 uuid.workspace = true
+rpassword = "7"
+dirs = "7"
 tar = "0.4"
 flate2 = "1"

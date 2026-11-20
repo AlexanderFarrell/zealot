@@ -192,10 +192,10 @@ zealot sync          # on a replica: push pending changes to the hub, then pull
 zealot conflicts     # edits that lost to a later edit, or the hub rejected
 ```
 
-A replica finds its hub in `ZEALOT_HUB_URL` and holds a hub key per local user in
-`ZEALOT_HUB_KEYS` (`<account id>=<key>`, comma separated) until the daemon keeps them. A user
-with no key there has their changes held, not lost. Settings → Conflicts shows the same list,
-with a Sync now button on a replica.
+Point the CLI at the local daemon (`ZEALOT_URL=http://127.0.0.1:8457` and a local token as `ZEALOT_API_KEY`) to sync
+the laptop's replica. The daemon also syncs by itself every few seconds. A local user with no
+hub key has their changes held, not lost. Settings → Conflicts shows the same list, with a Sync
+now button on a replica. Setting up the daemon is in `docs/local-mode.md`.
 
 ---
 
