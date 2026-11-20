@@ -453,6 +453,24 @@ impl AccountRepo for AccountSqliteRepo {
         Id::try_from(id).map_err(|e| RepoError::DatabaseError { err: e.to_string() })
     }
 
+    fn set_password_hash(&self, account_id: &Id, hash: &str) -> Result<(), RepoError> {
+        let id_val = i64::from(*account_id);
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async {
+                let done = sqlx::query("UPDATE account SET password = ? WHERE account_id = ?")
+                    .bind(hash)
+                    .bind(id_val)
+                    .execute(&self.pool)
+                    .await
+                    .map_err(RepoError::from)?;
+                if done.rows_affected() == 0 {
+                    return Err(RepoError::NotFound);
+                }
+                Ok(())
+            })
+        })
+    }
+
     fn update_settings(
         &self,
         account_id: &Id,

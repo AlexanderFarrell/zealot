@@ -10,16 +10,17 @@ use std::{collections::HashMap, sync::Arc};
 use serde_json::{Value, json};
 use zealot_app::{
     change_set::ChangeOptions,
+    join::{JoinRequest, JoinResponse},
+    repos::sync::IdLease,
     repos::{
         ZealotRepos,
         revision::{Revision, SyncTable},
-        sync::LEASE_SIZE,
+        sync::{LEASE_SIZE, NodeRole},
     },
     services::{
         ZealotServices,
         sync::{HubError, HubPort, SyncReport},
     },
-    repos::sync::IdLease,
     sync::{
         ChangeSetOutcome, PullPage, PushResult, ScopeSnapshot, WireChangeSet, WireRevision,
         WireScope,
@@ -31,8 +32,7 @@ use zealot_domain::{
 };
 
 use super::revision_tests::{
-    Engine, RecordingEvents, account, add_item, block, id, postgres, services, sqlite,
-    sqlite_empty,
+    Engine, RecordingEvents, account, add_item, block, id, postgres, services, sqlite, sqlite_empty,
 };
 
 const DEVICE: &str = "laptop";
@@ -55,6 +55,8 @@ fn viewer() -> Account {
 struct LocalHub {
     hub: ZealotServices,
     keys: HashMap<i64, Account>,
+    /// The device whose key this is.
+    device: &'static str,
 }
 
 impl HubPort for LocalHub {
@@ -69,7 +71,7 @@ impl HubPort for LocalHub {
             .ok_or(HubError::NoKey(account_id))?;
         self.hub
             .sync
-            .push(account, Some(DEVICE), change_sets.to_vec())
+            .push(account, Some(self.device), change_sets.to_vec())
             .map_err(|e| HubError::Refused(e.to_string()))
     }
 
@@ -115,10 +117,25 @@ impl HubPort for LocalHub {
             .map_err(|e| HubError::Refused(e.to_string()))
     }
 
+    fn claim(&self, ranges: &[(i64, i64)]) -> Result<(), HubError> {
+        self.hub
+            .sync
+            .claim_ids(&account(), Some(self.device), ranges)
+            .map(|_| ())
+            .map_err(|e| HubError::Refused(e.to_string()))
+    }
+
+    fn join(&self, request: &JoinRequest) -> Result<JoinResponse, HubError> {
+        self.hub
+            .sync
+            .join(&account(), Some(self.device), request.clone())
+            .map_err(|e| HubError::Refused(e.to_string()))
+    }
+
     fn lease(&self) -> Result<IdLease, HubError> {
         self.hub
             .sync
-            .issue_lease(&account(), Some(DEVICE))
+            .issue_lease(&account(), Some(self.device))
             .map_err(|e| HubError::Refused(e.to_string()))
     }
 }
@@ -143,6 +160,7 @@ impl Pair {
         LocalHub {
             hub: self.hub.clone(),
             keys,
+            device: DEVICE,
         }
     }
 }
@@ -160,7 +178,9 @@ fn svc_media(repos: &ZealotRepos, root: &std::path::Path) -> ZealotServices {
     let mut config = zealot_app::config::ZealotConfig::load_from_env();
     config.media_path = root.to_string_lossy().into_owned();
     let ports = zealot_app::ports::ZealotPorts {
-        media: Arc::new(crate::ports::media::filesystem::MediaFilesystemPort::new(&config)),
+        media: Arc::new(crate::ports::media::filesystem::MediaFilesystemPort::new(
+            &config,
+        )),
         password: Arc::new(crate::ports::password::bcrypt_password::BcryptPasswordPort::new()),
         events: Arc::new(RecordingEvents::default()),
         rule_runner: Arc::new(zealot_app::ports::rule_runner::NoopRuleRunner),
@@ -197,6 +217,7 @@ async fn pair_with(
     let link = LocalHub {
         hub: hub.clone(),
         keys: HashMap::from([(1, account()), (2, viewer())]),
+        device: DEVICE,
     };
     let scopes = replica.sync.bootstrap(&link).unwrap();
     assert_eq!(
@@ -213,7 +234,10 @@ async fn pair_with(
     };
     let first = p.sync();
     assert_eq!(first.pushed, 0, "{first:?}");
-    assert_eq!(first.pulled, 0, "the snapshot already holds everything: {first:?}");
+    assert_eq!(
+        first.pulled, 0,
+        "the snapshot already holds everything: {first:?}"
+    );
     p
 }
 
@@ -668,11 +692,7 @@ both!(
 /// An item as a person sees it, with type names rather than IDs (system
 /// types have different IDs on every install).
 fn seen(svc: &ZealotServices, item: Id) -> Value {
-    let it = svc
-        .item
-        .get_item_by_id(&item, &account())
-        .unwrap()
-        .unwrap();
+    let it = svc.item.get_item_by_id(&item, &account()).unwrap().unwrap();
     let mut types: Vec<String> = it.types.iter().map(|t| t.name.clone()).collect();
     types.sort();
     let mut attributes: Vec<(String, String)> = it
@@ -717,7 +737,10 @@ async fn snapshot_copies_the_scope(engine: Engine, repos: ZealotRepos) {
                 item_id: i64::from(book),
                 title: None,
                 content: Some("Read it for [[Plan A]].".into()),
-                attributes: Some(HashMap::from([("Parent".to_string(), json!([i64::from(plan)]))])),
+                attributes: Some(HashMap::from([(
+                    "Parent".to_string(),
+                    json!([i64::from(plan)]),
+                )])),
                 links: None,
                 expected_version: None,
             },
@@ -744,7 +767,10 @@ async fn snapshot_copies_the_scope(engine: Engine, repos: ZealotRepos) {
         // rebuild, so the replica may hold more.
         let (ours, theirs) = (here["links"].take(), there["links"].take());
         for link in theirs.as_array().unwrap() {
-            assert!(ours.as_array().unwrap().contains(link), "{link} missing: {ours}");
+            assert!(
+                ours.as_array().unwrap().contains(link),
+                "{link} missing: {ours}"
+            );
         }
         assert_eq!(here, there, "item {item:?}");
     }
@@ -762,7 +788,11 @@ async fn snapshot_copies_the_scope(engine: Engine, repos: ZealotRepos) {
     };
     // Make the hub's times old, as a real notebook's are.
     for item in [plan, book] {
-        p.hub.repos.sync.set_item_times(&item, 1_700_000_000, Some(1_700_000_100)).unwrap();
+        p.hub
+            .repos
+            .sync
+            .set_item_times(&item, 1_700_000_000, Some(1_700_000_100))
+            .unwrap();
     }
     assert_ne!(created(&p.replica, &[plan]), created(&p.hub, &[plan]));
     let (_e, fresh) = sqlite_empty().await;
@@ -774,13 +804,12 @@ async fn snapshot_copies_the_scope(engine: Engine, repos: ZealotRepos) {
         "the snapshot keeps when items were made"
     );
     let links = seen(&p.replica, book)["links"].to_string();
-    assert!(links.contains("parent") && links.contains("wikilink"), "{links}");
     assert!(
-        p.replica
-            .item
-            .get_item_by_id(&gone, &me)
-            .unwrap()
-            .is_none(),
+        links.contains("parent") && links.contains("wikilink"),
+        "{links}"
+    );
+    assert!(
+        p.replica.item.get_item_by_id(&gone, &me).unwrap().is_none(),
         "a deleted item stays deleted"
     );
     let comments = block(p.replica.comment.get_for_item(&plan, &me)).unwrap();
@@ -790,7 +819,11 @@ async fn snapshot_copies_the_scope(engine: Engine, repos: ZealotRepos) {
     let note = add_item(&p.replica, "Laptop note", &[]);
     assert!(i64::from(note) > i64::from(gone));
     let report = p.sync();
-    assert_eq!((report.accepted > 0, report.rejected), (true, 0), "{report:?}");
+    assert_eq!(
+        (report.accepted > 0, report.rejected),
+        (true, 0),
+        "{report:?}"
+    );
     assert_eq!(title(&p.hub, note), "Laptop note");
     assert_eq!(
         created(&p.hub, &[note]),
@@ -828,7 +861,11 @@ async fn lease_renews_when_low(engine: Engine, repos: ZealotRepos) {
     let before = p.replica.sync.id_counter().unwrap();
     assert_eq!(before.queued, 0);
     p.replica.sync.renew_lease(&p.link).unwrap();
-    assert_eq!(p.replica.sync.id_counter().unwrap().queued, 0, "plenty left");
+    assert_eq!(
+        p.replica.sync.id_counter().unwrap().queued,
+        0,
+        "plenty left"
+    );
 
     // Use most of the lease.
     let end = before.end_id.unwrap();
@@ -838,7 +875,10 @@ async fn lease_renews_when_low(engine: Engine, repos: ZealotRepos) {
     ));
     p.replica.sync.renew_lease(&p.link).unwrap();
     let after = p.replica.sync.id_counter().unwrap();
-    assert_eq!(after.queued, LEASE_SIZE, "a new lease waits behind the active one");
+    assert_eq!(
+        after.queued, LEASE_SIZE,
+        "a new lease waits behind the active one"
+    );
 }
 
 async fn unheld_scope_is_not_found(engine: Engine, repos: ZealotRepos) {
@@ -870,8 +910,20 @@ async fn unheld_scope_is_not_found(engine: Engine, repos: ZealotRepos) {
         .item_id;
     let p = pair(engine, repos).await;
     assert!(p.hub.item.get_item_by_id(&hers, &wife).unwrap().is_some());
-    assert!(p.replica.item.get_item_by_id(&hers, &account()).unwrap().is_none());
-    assert!(p.replica.item.get_item_by_id(&hers, &wife).unwrap().is_none());
+    assert!(
+        p.replica
+            .item
+            .get_item_by_id(&hers, &account())
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        p.replica
+            .item
+            .get_item_by_id(&hers, &wife)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(p.replica_repos.sync.list_scope_ids().unwrap().len(), 1);
 }
 
@@ -935,7 +987,10 @@ async fn media_follows_the_manifest(engine: Engine, repos: ZealotRepos) {
     let report = p.replica.sync.sync_configured().unwrap();
     assert_eq!(report.pulled, 4, "created, path, size and hash: {report:?}");
     assert!(!on_disk(&root, "replica", "photos/a.png"));
-    assert_eq!(file_bytes(&p.replica, "photos/a.png").as_deref(), Some(&b"hub bytes"[..]));
+    assert_eq!(
+        file_bytes(&p.replica, "photos/a.png").as_deref(),
+        Some(&b"hub bytes"[..])
+    );
     assert!(on_disk(&root, "replica", "photos/a.png"));
 
     // A file made on the replica: its row is pushed, then its bytes.
@@ -944,7 +999,10 @@ async fn media_follows_the_manifest(engine: Engine, repos: ZealotRepos) {
         .upload("notes", "b.txt", b"laptop bytes".to_vec(), &me)
         .unwrap();
     p.replica.sync.sync_configured().unwrap();
-    assert_eq!(file_bytes(&p.hub, "notes/b.txt").as_deref(), Some(&b"laptop bytes"[..]));
+    assert_eq!(
+        file_bytes(&p.hub, "notes/b.txt").as_deref(),
+        Some(&b"laptop bytes"[..])
+    );
 
     // A rename and a delete on the hub follow on the replica.
     p.hub.media.rename("photos/a.png", "c.png", &me).unwrap();
@@ -955,12 +1013,39 @@ async fn media_follows_the_manifest(engine: Engine, repos: ZealotRepos) {
     assert!(!on_disk(&root, "replica", "notes/b.txt"));
 
     // Bytes that don't match the manifest are refused.
-    let rows = p.hub.repos.sync.list_media(&p.hub.repos.scope.get_home_scope(&id(1)).unwrap().unwrap().scope_id).unwrap();
+    let rows = p
+        .hub
+        .repos
+        .sync
+        .list_media(
+            &p.hub
+                .repos
+                .scope
+                .get_home_scope(&id(1))
+                .unwrap()
+                .unwrap()
+                .scope_id,
+        )
+        .unwrap();
     let c = rows.iter().find(|m| m.path == "photos/c.png").unwrap();
-    assert!(p.hub.sync.store_media_bytes(&me, i64::from(c.media_id), b"forged").is_err());
-    assert!(p.hub.sync.media_bytes(&viewer(), i64::from(c.media_id)).is_ok(), "a viewer may read");
     assert!(
-        p.hub.sync.store_media_bytes(&viewer(), i64::from(c.media_id), b"hub bytes").is_err(),
+        p.hub
+            .sync
+            .store_media_bytes(&me, i64::from(c.media_id), b"forged")
+            .is_err()
+    );
+    assert!(
+        p.hub
+            .sync
+            .media_bytes(&viewer(), i64::from(c.media_id))
+            .is_ok(),
+        "a viewer may read"
+    );
+    assert!(
+        p.hub
+            .sync
+            .store_media_bytes(&viewer(), i64::from(c.media_id), b"hub bytes")
+            .is_err(),
         "a viewer may not write"
     );
 
@@ -982,7 +1067,11 @@ async fn scan_adds_old_files(engine: Engine, repos: ZealotRepos) {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("before.pdf"), b"from before the manifest").unwrap();
     assert_eq!(p.hub.sync.scan_all_media().unwrap(), 1);
-    assert_eq!(p.hub.sync.scan_all_media().unwrap(), 0, "a second scan finds nothing new");
+    assert_eq!(
+        p.hub.sync.scan_all_media().unwrap(),
+        0,
+        "a second scan finds nothing new"
+    );
     p.replica.sync.set_hub("local", Arc::new(p.link.clone()));
     p.replica.sync.sync_configured().unwrap();
     assert_eq!(
@@ -1002,3 +1091,380 @@ both!(
     scan_adds_old_files_on_sqlite,
     scan_adds_old_files_on_postgres_hub
 );
+
+// ----- Z-E17-008: join (S6) -----
+
+const FRIEND: &str = "INSERT INTO account (account_id, username, email, password, kind) VALUES (5, 'me', 'me@local.invalid', '!', 'person')";
+const AGENT: &str = "INSERT INTO account (account_id, username, email, password, kind) VALUES (6, 'codex', 'codex@agent.invalid', '!', 'agent')";
+
+fn friend() -> Account {
+    Account {
+        account_id: id(5),
+        username: "me".into(),
+        email: Email::try_from("me@local.invalid".to_string()).unwrap(),
+        ..account()
+    }
+}
+
+fn add_as(svc: &ZealotServices, by: &Account, title: &str, content: &str, attrs: Value) -> Id {
+    svc.item
+        .add_item(
+            &zealot_domain::item::AddItemDto {
+                title: title.into(),
+                content: content.into(),
+                attributes: serde_json::from_value(attrs).ok(),
+                types: None,
+                links: None,
+            },
+            by,
+        )
+        .unwrap()
+        .unwrap()
+        .item_id
+}
+
+/// Titles and bodies of every item in a scope, by ID.
+fn scope_items(repos: &ZealotRepos, scope: Id) -> Vec<(i64, Value)> {
+    let ids = repos.sync.list_scope_rows(SyncTable::Item, &scope).unwrap();
+    let mut snap = repos.revision.snapshot(SyncTable::Item, &ids).unwrap();
+    ids.iter()
+        .map(|i| (i64::from(*i), json!(snap.remove(i).unwrap().fields)))
+        .collect()
+}
+
+/// S6: a friend's standalone notebook joins a hub as a new scope they own.
+/// Its IDs collide with the hub's, so everything is renumbered; their local
+/// history shows their hub user; nothing else on the hub changes.
+async fn standalone_joins(engine: Engine, repos: ZealotRepos) {
+    // The hub already holds a notebook with low IDs.
+    let hub = svc(&repos);
+    let hub_note = add_item(&hub, "Hub note", &[]);
+    let home = repos
+        .scope
+        .get_home_scope(&id(1))
+        .unwrap()
+        .unwrap()
+        .scope_id;
+    let hub_before = scope_items(&repos, home);
+    let _ = engine;
+
+    // A month alone: notes, a link, a saved view, a rule naming an ID, a
+    // comment, an agent's edit, and history.
+    let (device_engine, device_repos) = sqlite_empty().await;
+    device_engine.exec(FRIEND);
+    device_engine.exec(AGENT);
+    let local_scope = device_repos
+        .scope
+        .get_home_scope(&id(5))
+        .unwrap()
+        .unwrap()
+        .scope_id;
+    device_repos
+        .scope
+        .set_member(&local_scope, &id(6), ScopeRole::Editor)
+        .unwrap();
+    let device = svc(&device_repos);
+    let me = friend();
+    let log = add_as(&device, &me, "Train log", "Day one.", json!({}));
+    let see = add_as(
+        &device,
+        &me,
+        "Index",
+        &format!("See #{}, not #99999.", i64::from(log)),
+        json!({ "Parent": [i64::from(log)] }),
+    );
+    let view = add_as(
+        &device,
+        &me,
+        "Under the log",
+        &format!(
+            "```zealot-view\n{{\"query\": {{\"under\": {}}}}}\n```",
+            i64::from(log)
+        ),
+        json!({}),
+    );
+    edit(&device, log, None, Some("Day one.\nDay two."), &me);
+    let codex = Account {
+        account_id: id(6),
+        username: "codex".into(),
+        email: Email::try_from("codex@agent.invalid".to_string()).unwrap(),
+        ..account()
+    };
+    edit(&device, see, Some("Index (tidied)"), None, &codex);
+    block(device.comment.add_comment(
+        &zealot_domain::comment::AddCommentDto {
+            item_id: i64::from(log),
+            timestamp: "2026-10-20 08:00:00".into(),
+            content: "on the 8:12".into(),
+        },
+        &me,
+    ))
+    .unwrap()
+    .unwrap();
+    let rule = device
+        .rule
+        .add_rule(
+            zealot_domain::rule::AddRuleDto {
+                name: "Tag the log".into(),
+                description: None,
+                trigger: zealot_domain::rule::TriggerKind::OnItemUpdate,
+                script: format!("if item.id == {}: pass", i64::from(log)),
+                enabled: Some(false),
+            },
+            &me,
+        )
+        .unwrap();
+
+    // Join.
+    let link = LocalHub {
+        hub: hub.clone(),
+        keys: HashMap::from([(1, account())]),
+        device: DEVICE,
+    };
+    let requests = device.sync.join_requests(&me, &HashMap::new()).unwrap();
+    assert_eq!(requests.len(), 1);
+    let (old_scope, request) = requests.into_iter().next().unwrap();
+    assert_eq!(old_scope, local_scope);
+    let joined = link.join(&request).unwrap();
+    let new_scope = id(joined.scope.scope_id);
+    assert_ne!(new_scope, home);
+    let ids: HashMap<i64, i64> = joined.ids.iter().copied().collect();
+    let new = |old: Id| id(ids[&i64::from(old)]);
+    let n = |old: Id| ids[&i64::from(old)];
+    let hub_ids: Vec<i64> = scope_items(&repos, home).iter().map(|(i, _)| *i).collect();
+    assert!(
+        ids.keys().any(|old| hub_ids.contains(old)),
+        "the device's IDs collide with the hub's: {ids:?} vs {hub_ids:?}"
+    );
+    assert_eq!(
+        joined.flagged_rules,
+        vec![ids[&i64::from(rule.rule_id)]],
+        "the rule names an old ID"
+    );
+
+    // On the hub: the new scope is theirs, renumbered.
+    let scopes = hub.sync.scopes_for(&account()).unwrap();
+    assert!(
+        scopes
+            .iter()
+            .any(|s| s.scope_id == i64::from(new_scope) && s.role == "owner")
+    );
+    assert_eq!(
+        content(&hub, new(see)),
+        format!("See #{}, not #99999.", n(log))
+    );
+    assert_eq!(content(&hub, new(log)), "Day one.\nDay two.");
+    assert_eq!(title(&hub, new(see)), "Index (tidied)");
+    let parent = hub
+        .item
+        .get_item_by_id(&new(see), &account())
+        .unwrap()
+        .unwrap();
+    assert!(
+        format!("{:?}", parent.attributes.get("Parent"))
+            .contains(&ids[&i64::from(log)].to_string()),
+        "{:?}",
+        parent.attributes
+    );
+    assert!(content(&hub, new(view)).contains(&format!("\"under\": {}", n(log))));
+    let codex_hub = repos
+        .account
+        .get_account_by_username("codex")
+        .unwrap()
+        .unwrap();
+    let codex_scopes: Vec<Id> = repos
+        .scope
+        .list_scopes_for_account(&codex_hub.account_id)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.scope.scope_id)
+        .collect();
+    assert_eq!(
+        codex_scopes,
+        vec![new_scope],
+        "the agent joins only its scope"
+    );
+    assert!(
+        hub.sync
+            .conflicts(&account(), 50)
+            .unwrap()
+            .iter()
+            .any(|c| c.table == "rule"),
+        "the rule is listed to check"
+    );
+
+    // Nothing else on the hub changed.
+    assert_eq!(scope_items(&repos, home), hub_before);
+    assert_eq!(title(&hub, hub_note), "Hub note");
+
+    // The device rebuilds as a replica and keeps its history.
+    let (_e, replica_repos) = sqlite_empty().await;
+    let replica = svc(&replica_repos);
+    replica.sync.bootstrap(&link).unwrap();
+    let kept = replica
+        .sync
+        .adopt_history(&device.sync, &old_scope, &joined)
+        .unwrap();
+    assert!(kept > 0);
+    assert_eq!(
+        content(&replica, new(see)),
+        format!("See #{}, not #99999.", n(log))
+    );
+    let history = revisions(&replica, new(log));
+    let day_two = history
+        .iter()
+        .find(|r| r.field == "content" && r.after == Some(json!("Day one.\nDay two.")))
+        .expect("the local edit is in the history");
+    assert_eq!(day_two.account_id, Some(id(1)), "by the hub user");
+    assert_eq!(day_two.state, "accepted");
+    let tidied = revisions(&replica, new(see))
+        .into_iter()
+        .find(|r| r.field == "title" && r.after == Some(json!("Index (tidied)")))
+        .unwrap();
+    assert_eq!(
+        tidied.account_id,
+        Some(codex_hub.account_id),
+        "the agent's edit, by the hub agent"
+    );
+    assert!(
+        replica
+            .sync
+            .conflicts(&account(), 50)
+            .unwrap()
+            .iter()
+            .any(|c| c.table == "rule")
+    );
+
+    // And it syncs like any replica: quiet, then an edit lands.
+    let quiet = replica.sync.sync_now(&link).unwrap();
+    assert_eq!((quiet.pushed, quiet.pulled), (0, 0), "{quiet:?}");
+    edit(
+        &replica,
+        new(log),
+        None,
+        Some("Day one.\nDay two.\nJoined."),
+        &account(),
+    );
+    let report = replica.sync.sync_now(&link).unwrap();
+    assert_eq!(report.rejected + report.held, 0, "{report:?}");
+    assert_eq!(content(&hub, new(log)), "Day one.\nDay two.\nJoined.");
+}
+
+both!(
+    standalone_joins,
+    standalone_joins_on_sqlite,
+    standalone_joins_on_postgres_hub
+);
+
+
+// ----- Z-E17-008: promote (S4) -----
+
+/// S4: the hub dies. The phone had pulled web edits the laptop never got.
+/// Both work alone; the laptop's copy is promoted to hub; the phone
+/// re-points, and everything that was on either device is on the new hub.
+async fn hub_dies(engine: Engine, repos: ZealotRepos) {
+    let me = account();
+    let old = svc(&repos);
+    let shared = add_item(&old, "Shared", &[]);
+    let notes = add_item(&old, "Notes", &[]);
+    let _ = engine;
+
+    let new_replica = || async {
+        let (_e, r) = sqlite_empty().await;
+        (svc(&r), r)
+    };
+    let (laptop, _laptop_repos) = new_replica().await;
+    let (phone, phone_repos) = new_replica().await;
+    let old_link = |device| LocalHub {
+        hub: old.clone(),
+        keys: HashMap::from([(1, me.clone())]),
+        device,
+    };
+    laptop.sync.bootstrap(&old_link("laptop")).unwrap();
+    phone.sync.bootstrap(&old_link("phone")).unwrap();
+
+    // On the web, before the crash: the phone syncs, the laptop doesn't.
+    edit(&old, shared, None, Some("Edited on the web."), &me);
+    let web = add_item(&old, "Made on the web", &[]);
+    let r = phone.sync.sync_now(&old_link("phone")).unwrap();
+    assert!(r.pulled > 0, "{r:?}");
+    assert_eq!(content(&phone, shared), "Edited on the web.");
+    assert_eq!(content(&laptop, shared), "Shared body");
+    drop(old); // the VPS dies
+
+    // Alone: both keep working.
+    edit(&laptop, notes, None, Some("Laptop, offline."), &me);
+    let laptop_item = add_item(&laptop, "Laptop idea", &[]);
+    let phone_item = add_item(&phone, "Phone idea", &[]);
+    let phone_block = block(phone.time_block.create(
+        &CreateTimeBlockDto {
+            item_id: i64::from(shared),
+            date: "2026-11-20".into(),
+            start_min: 480,
+            end_min: 500,
+            note: Some("on the phone".into()),
+        },
+        &me,
+    ))
+    .unwrap()
+    .block_id;
+
+    // Promote the laptop's copy.
+    let floor = laptop.sync.promote().unwrap();
+    assert_eq!(laptop.sync.id_counter().unwrap().role, NodeRole::Hub);
+    assert!(laptop.repos.revision.list_pending().unwrap().is_empty(), "its own edits are the record now");
+    let new_link = LocalHub {
+        hub: laptop.clone(),
+        keys: HashMap::from([(1, me.clone())]),
+        device: "phone",
+    };
+
+    // A claim above the new hub's own IDs is refused.
+    assert!(new_link.claim(&[(floor, floor + 10)]).is_err());
+
+    // The phone re-points and syncs.
+    let report = phone.sync.repoint(&new_link, &id(1), "phone").unwrap();
+    assert_eq!(report.resent_rows, 2, "the web edit and the web item: {report:?}");
+    assert!(report.lease_start >= floor);
+    let sync = phone.sync.sync_now(&new_link).unwrap();
+    assert_eq!(sync.rejected + sync.held, 0, "{sync:?}");
+    assert!(phone_repos.revision.list_pending().unwrap().is_empty());
+
+    // Everything that was on either device is on the new hub.
+    let hub = &laptop;
+    assert_eq!(content(hub, notes), "Laptop, offline.");
+    assert_eq!(title(hub, laptop_item), "Laptop idea");
+    assert_eq!(title(hub, phone_item), "Phone idea");
+    assert_eq!(content(hub, shared), "Edited on the web.");
+    assert_eq!(title(hub, web), "Made on the web");
+    let blocks = block(hub.time_block.get_for_item(shared, &me)).unwrap();
+    assert_eq!(blocks.iter().map(|b| b.block_id).collect::<Vec<_>>(), vec![phone_block]);
+
+    // And the phone has the laptop's.
+    assert_eq!(content(&phone, notes), "Laptop, offline.");
+    assert_eq!(title(&phone, laptop_item), "Laptop idea");
+    let again = phone.sync.sync_now(&new_link).unwrap();
+    assert_eq!((again.pushed, again.pulled), (0, 0), "{again:?}");
+
+    // New IDs on the phone come from the new hub, above everything old.
+    let fresh = add_item(&phone, "After the move", &[]);
+    assert!(i64::from(fresh) >= floor);
+    phone.sync.sync_now(&new_link).unwrap();
+    assert_eq!(title(hub, fresh), "After the move");
+
+    // A device set up from scratch gets the lot.
+    let (tablet, _r) = new_replica().await;
+    tablet
+        .sync
+        .bootstrap(&LocalHub {
+            hub: laptop.clone(),
+            keys: HashMap::from([(1, me.clone())]),
+            device: "tablet",
+        })
+        .unwrap();
+    for item in [shared, notes, laptop_item, phone_item, web, fresh] {
+        assert_eq!(title(&tablet, item), title(hub, item));
+    }
+}
+
+both!(hub_dies, hub_dies_on_sqlite, hub_dies_on_postgres_hub);

@@ -21,11 +21,17 @@ use std::{
 
 use serde::Serialize;
 use serde_json::Value;
-use zealot_domain::{account::Account, common::id::Id, scope::ScopeRole};
+use zealot_domain::{
+    account::{Account, CreateAccountDto},
+    common::id::Id,
+    scope::ScopeRole,
+};
 
 use crate::{
     change_set::{ChangeOptions, ChangeSets, now_ms},
+    join::{JoinMember, JoinRequest, JoinResponse, Remap, mentions_ids},
     merge::merge3,
+    ports::media::MediaPort,
     repos::{
         account::AccountRepo,
         common::RepoError,
@@ -38,7 +44,6 @@ use crate::{
             SyncRepo,
         },
     },
-    ports::media::MediaPort,
     services::item::ItemService,
     sync::{
         ChangeSetOutcome, FieldOutcome, FieldResult, PullPage, PushResult, ScopeSnapshot,
@@ -80,6 +85,9 @@ pub enum SyncError {
     /// Bootstrap needs a database that holds nothing yet.
     #[error("this database already holds data; a replica starts from an empty one")]
     NotEmpty,
+    /// A join the hub can't take as sent (Spec R19a).
+    #[error("join: {0}")]
+    Join(String),
     #[error("hub: {0}")]
     Hub(#[from] HubError),
     #[error(transparent)]
@@ -124,6 +132,11 @@ pub trait HubPort: Send + Sync {
     fn media_put(&self, media_id: i64, bytes: &[u8]) -> Result<(), HubError>;
     /// Manifest rows in the user's scopes whose bytes the hub doesn't have.
     fn media_missing(&self) -> Result<Vec<i64>, HubError>;
+    /// Upload a standalone scope as a new scope on the hub (Spec R19a).
+    fn join(&self, request: &JoinRequest) -> Result<JoinResponse, HubError>;
+    /// On a promoted hub: claim ID ranges the dead hub issued to this
+    /// device (Spec R19).
+    fn claim(&self, ranges: &[(i64, i64)]) -> Result<(), HubError>;
 }
 
 /// The last sync this replica ran, for the person or app watching it.
@@ -367,17 +380,19 @@ impl SyncService {
         if self.role()? != NodeRole::Hub {
             return Err(SyncError::NotHub);
         }
-        Ok(self
-            .parts()
+        self.parts()
             .scopes
             .list_scopes_for_account(&account.account_id)?
             .into_iter()
-            .map(|m| WireScope {
-                scope_id: i64::from(m.scope.scope_id),
-                name: m.scope.name,
-                role: m.role.as_str().to_string(),
+            .map(|m| {
+                Ok(WireScope {
+                    promoted_seq: self.repo.scope_promoted_seq(&m.scope.scope_id)?,
+                    scope_id: i64::from(m.scope.scope_id),
+                    name: m.scope.name,
+                    role: m.role.as_str().to_string(),
+                })
             })
-            .collect())
+            .collect()
     }
 
     /// On the hub: everything in a scope, for a member's new replica. The
@@ -400,12 +415,30 @@ impl SyncService {
             .find(|m| m.scope.scope_id == scope)
             .map(|m| m.scope.name)
             .unwrap_or_default();
-        let names = self.system_names()?;
         let seq = p.revisions.scope_seq(&scope)?;
         let members = self.wire_members(&scope)?;
+        let rows = self.scope_rows(&scope)?;
+        Ok(ScopeSnapshot {
+            scope: WireScope {
+                scope_id,
+                name,
+                role: role.as_str().to_string(),
+                promoted_seq: None,
+            },
+            seq,
+            members,
+            rows,
+        })
+    }
+
+    /// Every row of a scope as a snapshot carries it, deleted ones
+    /// included, system types and kinds by name.
+    fn scope_rows(&self, scope: &Id) -> Result<Vec<SnapshotRow>, SyncError> {
+        let p = self.parts();
+        let names = self.system_names()?;
         let mut rows = Vec::new();
         for table in SNAPSHOT_ORDER {
-            let ids = self.repo.list_scope_rows(table, &scope)?;
+            let ids = self.repo.list_scope_rows(table, scope)?;
             let mut snap = p.revisions.snapshot(table, &ids)?;
             let times: HashMap<Id, (i64, i64)> = if table == SyncTable::Item {
                 self.repo
@@ -417,7 +450,9 @@ impl SyncService {
                 HashMap::new()
             };
             for id in ids {
-                let Some(row) = snap.remove(&id) else { continue };
+                let Some(row) = snap.remove(&id) else {
+                    continue;
+                };
                 let mut fields = serde_json::Map::new();
                 for (field, value) in row.fields {
                     if let Some(v) = value_to_wire(&field, Some(&value), &names)? {
@@ -432,16 +467,7 @@ impl SyncService {
                 });
             }
         }
-        Ok(ScopeSnapshot {
-            scope: WireScope {
-                scope_id,
-                name,
-                role: role.as_str().to_string(),
-            },
-            seq,
-            members,
-            rows,
-        })
+        Ok(rows)
     }
 
     /// On the hub: take change sets pushed under `account`'s key from
@@ -866,7 +892,9 @@ impl SyncService {
                 if first || had_media {
                     self.send_media(hub.as_ref())?;
                 }
-                if self.keep_all_media.load(std::sync::atomic::Ordering::Relaxed)
+                if self
+                    .keep_all_media
+                    .load(std::sync::atomic::Ordering::Relaxed)
                     && (first || report.pulled > 0)
                 {
                     self.fetch_all_media(hub.as_ref())?;
@@ -924,19 +952,30 @@ impl SyncService {
     /// Hold one scope as the hub sent it: users, rows, and the sequence to
     /// pull from. Writes record no revisions; history starts at the hub's.
     pub fn install_snapshot(&self, snapshot: ScopeSnapshot) -> Result<(), SyncError> {
-        let p = self.parts();
-        let names = self.system_names()?;
         let scope = Id::try_from(snapshot.scope.scope_id)
             .map_err(|_| SyncError::NotMember(snapshot.scope.scope_id))?;
         self.repo.install_scope(&scope, &snapshot.scope.name)?;
         self.repo.install_members(&scope, &snapshot.members)?;
+        self.install_rows(scope, snapshot.rows, Some(snapshot.seq))
+    }
+
+    /// Write a scope's rows as a snapshot carries them, without revisions,
+    /// then derive what isn't synced. `seq` is where a replica pulls from.
+    fn install_rows(
+        &self,
+        scope: Id,
+        snapshot_rows: Vec<SnapshotRow>,
+        seq: Option<i64>,
+    ) -> Result<(), SyncError> {
+        let p = self.parts();
+        let names = self.system_names()?;
         let owner = self.scope_owner(scope)?;
 
         // Rows first with their own columns, then the fields that point at
         // other rows, once every row exists.
         let mut rows: Vec<(SyncTable, Id, Writes, Writes)> = Vec::new();
         let mut times = Vec::new();
-        for row in snapshot.rows {
+        for row in snapshot_rows {
             let (Some(table), Ok(row_id)) =
                 (SyncTable::from_name(&row.table), Id::try_from(row.row_id))
             else {
@@ -972,7 +1011,9 @@ impl SyncService {
                         p.revisions.write_fields(*table, row_id, links)?;
                     }
                 }
-                p.revisions.set_scope_seq(&scope, snapshot.seq)?;
+                if let Some(seq) = seq {
+                    p.revisions.set_scope_seq(&scope, seq)?;
+                }
                 Ok(())
             },
         )?;
@@ -986,6 +1027,503 @@ impl SyncService {
             self.repo.set_item_times(&item, created, Some(updated))?;
         }
         Ok(())
+    }
+
+    // ----- Promote and re-point (Spec R19, S4) -----
+
+    /// On a promoted hub: take ID ranges the dead hub issued to this
+    /// device, so what it made offline in them pushes. Only ranges below the
+    /// new hub's own IDs are taken. Returns how many.
+    pub fn claim_ids(
+        &self,
+        account: &Account,
+        device: Option<&str>,
+        ranges: &[(i64, i64)],
+    ) -> Result<usize, SyncError> {
+        let device = device.ok_or(SyncError::NoDevice)?;
+        if self.role()? != NodeRole::Hub {
+            return Err(SyncError::NotHub);
+        }
+        let floor = self
+            .repo
+            .promoted_floor()?
+            .ok_or_else(|| SyncError::Join("this hub was never promoted; there is nothing to claim".into()))?;
+        for &(start, end) in ranges {
+            if start <= 0 || start >= end || end > floor {
+                return Err(SyncError::Join(format!(
+                    "IDs {start}..{end} are not below this hub's first own ID {floor}"
+                )));
+            }
+        }
+        for &(start, end) in ranges {
+            self.repo.claim_lease(&account.account_id, device, start, end)?;
+        }
+        Ok(ranges.len())
+    }
+
+    /// On a replica whose hub was lost: move to the promoted hub `hub`
+    /// (Spec R19, S4). Claims the ID ranges it holds from the dead hub,
+    /// swaps its lease for one from the new hub, and queues to re-send what
+    /// it pulled from the dead hub past the point the promoted copy had
+    /// reached, as `account`'s edits from `device`. The next sync pushes it
+    /// with whatever was pending.
+    pub fn repoint(
+        &self,
+        hub: &dyn HubPort,
+        account: &Id,
+        device: &str,
+    ) -> Result<RepointReport, SyncError> {
+        if self.role()? != NodeRole::Replica {
+            return Err(SyncError::NotReplica);
+        }
+        let p = self.parts();
+        let held: HashSet<i64> = self.repo.list_scope_ids()?.into_iter().collect();
+
+        // What this device pulled from the dead hub that the new hub lacks.
+        let mut gap: BTreeMap<(usize, i64), (SyncTable, Id, Vec<Revision>)> = BTreeMap::new();
+        for scope in hub.scopes()? {
+            let (Some(promoted), true) = (scope.promoted_seq, held.contains(&scope.scope_id)) else {
+                continue;
+            };
+            let scope_id = Id::try_from(scope.scope_id).map_err(|_| SyncError::NotMember(scope.scope_id))?;
+            let mut after = promoted;
+            loop {
+                let page = p.revisions.list_accepted_after(&scope_id, after, PULL_PAGE)?;
+                let Some(last) = page.last() else { break };
+                after = last.hub_seq.unwrap_or(after + 1).max(after + 1);
+                for rev in page {
+                    let (Some(table), Ok(row)) = (SyncTable::from_name(&rev.table), Id::try_from(rev.row_id)) else {
+                        continue;
+                    };
+                    let order = SNAPSHOT_ORDER.iter().position(|t| *t == table).unwrap_or(usize::MAX);
+                    gap.entry((order, rev.row_id))
+                        .or_insert_with(|| (table, row, Vec::new()))
+                        .2
+                        .push(rev);
+                }
+            }
+        }
+
+        // IDs: every range this device held, and rows made in the gap.
+        let mut ranges: Vec<(i64, i64)> = self
+            .repo
+            .list_leases()?
+            .iter()
+            .map(|l| (l.start_id, l.end_id))
+            .collect();
+        for (_, row, revs) in gap.values() {
+            if revs.iter().any(|r| r.field == "created") {
+                let id = i64::from(*row);
+                if !ranges.iter().any(|&(s, e)| s <= id && id < e) {
+                    ranges.push((id, id + 1));
+                }
+            }
+        }
+        if !ranges.is_empty() {
+            hub.claim(&ranges)?;
+        }
+        self.repo.retire_leases()?;
+        let lease = hub.lease()?;
+        self.install_lease(&lease)?;
+
+        // Queue the gap as this device's edits: one change set per row.
+        let mut resent = 0;
+        for (table, row, revs) in gap.into_values() {
+            let Some(current) = p.revisions.snapshot(table, &[row])?.remove(&row) else {
+                continue;
+            };
+            let edited_at = revs.iter().map(|r| r.edited_at).max().unwrap_or_else(now_ms);
+            let mut out = Vec::new();
+            let pending = |field: &str, before: Option<Value>, after: Option<Value>| StoredRevision {
+                scope_id: current.scope_id,
+                table,
+                row_id: row,
+                field: field.to_string(),
+                before,
+                after,
+                account_id: Some(*account),
+                device: Some(device.to_string()),
+                rule_id: None,
+                edited_at,
+                state: RevisionState::Pending,
+                base_seq: None,
+                hub_seq: None,
+            };
+            if let Some(created) = revs.iter().find(|r| r.field == "created") {
+                out.push(pending("created", None, created.after.clone()));
+                for (field, value) in &current.fields {
+                    out.push(pending(field, None, Some(value.clone())));
+                }
+            } else {
+                let mut seen = HashSet::new();
+                for rev in &revs {
+                    if seen.insert(rev.field.clone()) {
+                        out.push(pending(
+                            &rev.field,
+                            rev.before.clone(),
+                            current.fields.get(&rev.field).cloned(),
+                        ));
+                    }
+                }
+            }
+            p.revisions.store(&out)?;
+            resent += 1;
+        }
+        Ok(RepointReport {
+            claimed: ranges.len(),
+            resent_rows: resent,
+            lease_start: lease.start_id,
+        })
+    }
+
+    // ----- Join (Spec R19a) -----
+
+    /// On a standalone install: each scope `person` belongs to, ready to
+    /// upload to a hub as a new scope. `maps` names the hub user for a
+    /// local username (Design §2); others become new hub users.
+    pub fn join_requests(
+        &self,
+        person: &Account,
+        maps: &HashMap<String, String>,
+    ) -> Result<Vec<(Id, JoinRequest)>, SyncError> {
+        if self.role()? != NodeRole::Hub {
+            return Err(SyncError::NotHub);
+        }
+        let p = self.parts();
+        let mut out = Vec::new();
+        for m in p.scopes.list_scopes_for_account(&person.account_id)? {
+            let scope = m.scope.scope_id;
+            let members = self
+                .wire_members(&scope)?
+                .into_iter()
+                .map(|w| JoinMember {
+                    map_to: maps.get(&w.username).cloned(),
+                    account_id: w.account_id,
+                    username: w.username,
+                    email: w.email,
+                    given_name: w.given_name,
+                    surname: w.surname,
+                    kind: w.kind,
+                    role: w.role,
+                })
+                .collect();
+            out.push((
+                scope,
+                JoinRequest {
+                    name: m.scope.name,
+                    local_account_id: i64::from(person.account_id),
+                    members,
+                    rows: self.scope_rows(&scope)?,
+                },
+            ));
+        }
+        Ok(out)
+    }
+
+    /// On the hub: take a standalone scope as a new scope owned by
+    /// `account` (Spec R19a). Every row gets a new ID from this hub's
+    /// counter and what points at rows is rewritten; local users map to hub
+    /// users. Nothing else on the hub changes (S6).
+    pub fn join(
+        &self,
+        account: &Account,
+        device: Option<&str>,
+        req: JoinRequest,
+    ) -> Result<JoinResponse, SyncError> {
+        let device = device.ok_or(SyncError::NoDevice)?;
+        if self.role()? != NodeRole::Hub {
+            return Err(SyncError::NotHub);
+        }
+        let p = self.parts();
+        if !req
+            .members
+            .iter()
+            .any(|m| m.account_id == req.local_account_id)
+        {
+            return Err(SyncError::Join(
+                "the person signing in is not a user of the scope".into(),
+            ));
+        }
+
+        // Who each local user becomes, settled before anything is written.
+        enum Who {
+            Signer,
+            Rules,
+            Existing(Account),
+            New,
+        }
+        let mut plan = Vec::new();
+        for m in &req.members {
+            let who = if m.account_id == req.local_account_id {
+                Who::Signer
+            } else if let Some(name) = &m.map_to {
+                Who::Existing(
+                    p.accounts
+                        .get_account_by_username(name)?
+                        .ok_or_else(|| SyncError::Join(format!("no user {name:?} on the hub")))?,
+                )
+            } else if m.kind == "rules" {
+                Who::Rules
+            } else if p.accounts.get_account_by_username(&m.username)?.is_some() {
+                return Err(SyncError::Join(format!(
+                    "{0:?} is already a user on the hub; map them with --map {0}=<hub user>",
+                    m.username
+                )));
+            } else {
+                Who::New
+            };
+            plan.push((m, who));
+        }
+
+        // New IDs: one block from the counter, in snapshot order.
+        let mut ids = HashMap::new();
+        if !req.rows.is_empty() {
+            let lease =
+                self.repo
+                    .issue_lease(&account.account_id, device, req.rows.len() as i64)?;
+            for (i, row) in req.rows.iter().enumerate() {
+                ids.insert(row.row_id, lease.start_id + i as i64);
+            }
+        }
+        let item_keys: HashSet<String> = std::iter::once("Parent".to_string())
+            .chain(
+                req.rows
+                    .iter()
+                    .filter(|r| r.table == "attribute_kind")
+                    .filter_map(|r| {
+                        let config = r
+                            .fields
+                            .get("config")
+                            .map(|c| c.as_str().map_or_else(|| c.to_string(), String::from))
+                            .unwrap_or_default()
+                            .replace([' ', '\\'], "");
+                        let item_valued = r.fields.get("base_type").and_then(Value::as_str)
+                            == Some("item")
+                            || config.contains("\"list_type\":\"item\"");
+                        item_valued
+                            .then(|| {
+                                r.fields
+                                    .get("key")
+                                    .and_then(Value::as_str)
+                                    .map(String::from)
+                            })
+                            .flatten()
+                    }),
+            )
+            .collect();
+        let remap = Remap::new(ids, item_keys);
+
+        let scope = p
+            .scopes
+            .create_scope(&req.name, &account.account_id)?
+            .scope_id;
+        let mut accounts = Vec::new();
+        for (m, who) in plan {
+            let role = m.role.parse::<ScopeRole>().unwrap_or(ScopeRole::Editor);
+            let hub_id = match who {
+                Who::Signer => account.account_id,
+                Who::Rules => p.accounts.rules_user(&scope)?,
+                Who::Existing(a) => {
+                    p.scopes.set_member(&scope, &a.account_id, role)?;
+                    a.account_id
+                }
+                Who::New if m.kind == "agent" => {
+                    let a = p.accounts.create_agent(&account.account_id, &m.username)?;
+                    // Made an editor of the owner's home scope; this scope only.
+                    for other in p.scopes.list_scopes_for_account(&a.account_id)? {
+                        p.scopes
+                            .remove_member(&other.scope.scope_id, &a.account_id)?;
+                    }
+                    p.scopes.set_member(&scope, &a.account_id, role)?;
+                    a.account_id
+                }
+                Who::New => {
+                    let a = p.accounts.add_account(&CreateAccountDto {
+                        username: m.username.clone(),
+                        password_hash: "!".into(),
+                        email: m.email.clone(),
+                        given_name: m.given_name.clone(),
+                        surname: m.surname.clone(),
+                    })?;
+                    p.scopes.set_member(&scope, &a.account_id, role)?;
+                    a.account_id
+                }
+            };
+            accounts.push((m.account_id, i64::from(hub_id)));
+        }
+
+        // Rows renumbered; a row hanging off an item the scope lacks goes.
+        let mut rows = Vec::new();
+        let mut flagged = Vec::new();
+        for row in req.rows {
+            let Some(table) = SyncTable::from_name(&row.table) else {
+                continue;
+            };
+            let Some(new_id) = remap.id(row.row_id) else {
+                continue;
+            };
+            let mut fields = serde_json::Map::new();
+            let mut orphan = false;
+            for (field, value) in &row.fields {
+                match remap.field(table, field, value) {
+                    Some(v) => {
+                        fields.insert(field.clone(), v);
+                    }
+                    None if field == "item_id" => orphan = true,
+                    None => {}
+                }
+            }
+            if orphan {
+                continue;
+            }
+            if table == SyncTable::Rule
+                && ["script", "trigger_config"].iter().any(|f| {
+                    row.fields.get(*f).is_some_and(|v| {
+                        mentions_ids(
+                            &v.as_str().map_or_else(|| v.to_string(), String::from),
+                            &remap.ids,
+                        )
+                    })
+                })
+            {
+                flagged.push(new_id);
+            }
+            rows.push(SnapshotRow {
+                table: row.table,
+                row_id: new_id,
+                fields,
+                times: row.times,
+            });
+        }
+        self.install_rows(scope, rows, None)?;
+        self.flag_rules(&scope, &account.account_id, &flagged)?;
+        Ok(JoinResponse {
+            scope: WireScope {
+                scope_id: i64::from(scope),
+                name: req.name,
+                role: ScopeRole::Owner.as_str().to_string(),
+                promoted_seq: None,
+            },
+            ids: remap.ids.into_iter().collect(),
+            accounts,
+            flagged_rules: flagged,
+        })
+    }
+
+    /// List rules in Conflicts for a person to check: their code names IDs
+    /// a join renumbered. Kept as a lost revision of the script, unchanged.
+    fn flag_rules(&self, scope: &Id, account_id: &Id, rules: &[i64]) -> Result<(), SyncError> {
+        let p = self.parts();
+        for rule in rules {
+            let Ok(rule_id) = Id::try_from(*rule) else {
+                continue;
+            };
+            let script = p
+                .revisions
+                .snapshot(SyncTable::Rule, &[rule_id])?
+                .remove(&rule_id)
+                .and_then(|r| r.fields.get("script").cloned());
+            p.revisions.store(&[StoredRevision {
+                scope_id: *scope,
+                table: SyncTable::Rule,
+                row_id: rule_id,
+                field: "script".into(),
+                before: script.clone(),
+                after: script,
+                account_id: Some(*account_id),
+                device: Some("join: check the IDs in this rule".into()),
+                rule_id: None,
+                edited_at: now_ms(),
+                state: RevisionState::Lost,
+                base_seq: None,
+                hub_seq: None,
+            }])?;
+        }
+        Ok(())
+    }
+
+    /// On a device that just joined and was rebuilt as a replica: copy its
+    /// history from the old database, renumbered as the hub renumbered the
+    /// rows, by the hub users the local users became (S6). Returns how many
+    /// revisions it kept.
+    pub fn adopt_history(
+        &self,
+        old: &SyncService,
+        old_scope: &Id,
+        joined: &JoinResponse,
+    ) -> Result<usize, SyncError> {
+        let p = self.parts();
+        let old_names = old.system_names()?;
+        let names = self.system_names()?;
+        let remap = Remap::new(
+            joined.ids.iter().copied().collect(),
+            HashSet::from(["Parent".to_string()]),
+        );
+        let users: HashMap<i64, i64> = joined.accounts.iter().copied().collect();
+        let scope = Id::try_from(joined.scope.scope_id)
+            .map_err(|_| SyncError::NotMember(joined.scope.scope_id))?;
+
+        let mut rows = Vec::new();
+        for table in SNAPSHOT_ORDER {
+            for id in old.repo.list_scope_rows(table, old_scope)? {
+                rows.push((table, id));
+            }
+        }
+        let mut sets: BTreeMap<i64, Vec<Revision>> = BTreeMap::new();
+        for chunk in rows.chunks(500) {
+            for rev in old.parts().revisions.list_for_rows(chunk)? {
+                sets.entry(rev.change_set_id).or_default().push(rev);
+            }
+        }
+        let value = |table: SyncTable,
+                     field: &str,
+                     v: Option<&Value>|
+         -> Result<Option<Value>, SyncError> {
+            let Some(wire) = value_to_wire(field, v, &old_names)? else {
+                return Ok(None);
+            };
+            let mapped = remap.field(table, field, &wire);
+            Ok(value_from_wire(field, mapped.as_ref(), &names)?)
+        };
+        let mut kept = 0;
+        for (_, revs) in sets {
+            let mut batch = Vec::new();
+            for rev in revs {
+                let Some(table) = SyncTable::from_name(&rev.table) else {
+                    continue;
+                };
+                let Some(row) = remap.id(rev.row_id).and_then(|r| Id::try_from(r).ok()) else {
+                    continue;
+                };
+                let state = match rev.state.as_str() {
+                    "lost" => RevisionState::Lost,
+                    "rejected" => RevisionState::Rejected,
+                    _ => RevisionState::Accepted,
+                };
+                batch.push(StoredRevision {
+                    scope_id: scope,
+                    table,
+                    row_id: row,
+                    before: value(table, &rev.field, rev.before.as_ref())?,
+                    after: value(table, &rev.field, rev.after.as_ref())?,
+                    field: rev.field,
+                    account_id: rev
+                        .account_id
+                        .and_then(|a| users.get(&i64::from(a)))
+                        .and_then(|a| Id::try_from(*a).ok()),
+                    device: rev.device,
+                    rule_id: rev.rule_id.and_then(|r| remap.id(r)),
+                    edited_at: rev.edited_at,
+                    state,
+                    base_seq: None,
+                    hub_seq: None,
+                });
+            }
+            kept += p.revisions.store(&batch)?.len();
+        }
+        let owner = self.scope_owner(scope)?;
+        self.flag_rules(&scope, &owner.account_id, &joined.flagged_rules)?;
+        Ok(kept)
     }
 
     fn push_pending(
@@ -1394,7 +1932,6 @@ impl SyncService {
             .max())
     }
 
-
     // ----- Media manifest (Design §5) -----
 
     fn media_port(&self) -> Result<&Arc<dyn MediaPort>, SyncError> {
@@ -1415,7 +1952,12 @@ impl SyncService {
 
     /// Record a file just written: a new manifest row, or the existing one's
     /// new size and hash.
-    pub fn media_written(&self, account: &Account, path: &str, bytes: &[u8]) -> Result<(), SyncError> {
+    pub fn media_written(
+        &self,
+        account: &Account,
+        path: &str,
+        bytes: &[u8],
+    ) -> Result<(), SyncError> {
         let Some(scope) = self.media_scope(account)? else {
             return Ok(());
         };
@@ -1566,7 +2108,9 @@ impl SyncService {
     pub fn scan_all_media(&self) -> Result<usize, SyncError> {
         let mut changed = 0;
         for scope in self.repo.list_scope_ids()? {
-            let Ok(scope) = Id::try_from(scope) else { continue };
+            let Ok(scope) = Id::try_from(scope) else {
+                continue;
+            };
             changed += self.scan_media(&self.scope_owner(scope)?)?;
         }
         Ok(changed)
@@ -1625,8 +2169,14 @@ impl SyncService {
         Ok(out)
     }
 
-    fn member_media(&self, account: &Account, media_id: i64, write: bool) -> Result<MediaRow, SyncError> {
-        let id = Id::try_from(media_id).map_err(|_| SyncError::MediaMissing(media_id.to_string()))?;
+    fn member_media(
+        &self,
+        account: &Account,
+        media_id: i64,
+        write: bool,
+    ) -> Result<MediaRow, SyncError> {
+        let id =
+            Id::try_from(media_id).map_err(|_| SyncError::MediaMissing(media_id.to_string()))?;
         let row = self
             .repo
             .get_media(&id)?
@@ -1690,7 +2240,9 @@ impl SyncService {
         let port = self.media_port()?;
         let mut fetched = 0;
         for scope in self.repo.list_scope_ids()? {
-            let Ok(scope) = Id::try_from(scope) else { continue };
+            let Ok(scope) = Id::try_from(scope) else {
+                continue;
+            };
             let owner = self.scope_owner(scope)?;
             for row in self.repo.list_media(&scope)? {
                 if row.deleted.is_some() {
@@ -1740,7 +2292,10 @@ impl SyncService {
             let Ok(owner) = self.scope_owner(new.scope_id) else {
                 continue;
             };
-            let (from, to) = (std::path::Path::new(&old.path), std::path::Path::new(&new.path));
+            let (from, to) = (
+                std::path::Path::new(&old.path),
+                std::path::Path::new(&new.path),
+            );
             let here = |p: &std::path::Path| port.exists(p, &owner).unwrap_or(false);
             if new.deleted.is_some() && old.deleted.is_none() {
                 if here(from) {
@@ -1875,6 +2430,17 @@ impl SyncService {
     }
 }
 
+/// What re-pointing to a promoted hub did.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RepointReport {
+    /// ID ranges from the dead hub claimed on the new one.
+    pub claimed: usize,
+    /// Rows pulled from the dead hub past the promoted copy, queued to send.
+    pub resent_rows: usize,
+    /// Where the new hub's lease starts.
+    pub lease_start: i64,
+}
+
 /// One edit that didn't win: lost to a later edit, or rejected by the hub.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Conflict {
@@ -1948,7 +2514,8 @@ fn under<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
     if path == prefix {
         Some("")
     } else {
-        path.strip_prefix(prefix).filter(|rest| rest.starts_with('/'))
+        path.strip_prefix(prefix)
+            .filter(|rest| rest.starts_with('/'))
     }
 }
 

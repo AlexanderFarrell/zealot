@@ -23,6 +23,9 @@ pub trait AccountRepo: Debug + Send + Sync {
     fn touch_api_key(&self, api_key_id: &Id) -> Result<(), RepoError>;
     fn add_account(&self, account: &CreateAccountDto) -> Result<Account, RepoError>;
     fn delete_account(&self, account_id: &Id) -> Result<(), RepoError>;
+    /// Set a person's password hash, for an operator: a promoted hub's
+    /// users came from a replica with no passwords (Spec R19).
+    fn set_password_hash(&self, account_id: &Id, hash: &str) -> Result<(), RepoError>;
     /// Stores a key for the user on the named device; `issue` says what happens
     /// when the user already has a key there.
     fn insert_api_key(

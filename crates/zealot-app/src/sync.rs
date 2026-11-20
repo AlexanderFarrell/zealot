@@ -335,6 +335,18 @@ pub struct WireScope {
     pub scope_id: i64,
     pub name: String,
     pub role: String,
+    /// On a promoted hub: the scope's sequence when it was promoted. A
+    /// device that pulled further from the dead hub re-sends what it pulled
+    /// past this (Spec R19, S4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promoted_seq: Option<i64>,
+}
+
+/// ID ranges the dead hub issued to a device, claimed on the promoted hub.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClaimRequest {
+    /// `[start, end)` pairs.
+    pub ranges: Vec<(i64, i64)>,
 }
 
 /// One row as a snapshot carries it: every synced field, system types and
