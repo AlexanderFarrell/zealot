@@ -3,7 +3,7 @@ FROM rust:1.89-bookworm AS builder
 WORKDIR /app
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends pkg-config libssl-dev libsqlite3-dev \
+    && apt-get install -y --no-install-recommends pkg-config libssl-dev libsqlite3-dev libdbus-1-dev \
     && rm -rf /var/lib/apt/lists/*
 
 COPY . .
@@ -13,7 +13,7 @@ RUN cargo build --release -p zealot-server
 FROM debian:bookworm-slim AS runtime
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl sqlite3 libsqlite3-0 libssl3 postgresql-client \
+    && apt-get install -y --no-install-recommends ca-certificates curl sqlite3 libsqlite3-0 libssl3 libdbus-1-3 postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
