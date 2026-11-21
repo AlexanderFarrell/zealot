@@ -141,6 +141,12 @@ impl ItemService {
         &self.change_sets
     }
 
+    /// Emit an event as if this service had made the write: the hub uses it
+    /// for pushed change sets, so event rules fire on them (Design §6).
+    pub fn emit(&self, event: ZealotEvent) {
+        self.event_port.emit(event);
+    }
+
     // --- Queries ---
 
     pub fn get_item_by_id(

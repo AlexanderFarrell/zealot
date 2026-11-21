@@ -13,6 +13,11 @@ pub fn start(state: AppState) {
 }
 
 async fn run_scheduled_rules(state: &AppState) {
+    // Scheduled rules run only on the scope's runner: the hub or a
+    // standalone install, never a replica (Spec R18).
+    if !state.services.sync.runs_rules() {
+        return;
+    }
     let now = Utc::now().naive_local();
 
     let scheduled = match state.services.rule.get_all_scheduled_rules() {

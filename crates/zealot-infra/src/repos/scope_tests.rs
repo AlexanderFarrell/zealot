@@ -378,3 +378,72 @@ async fn migration_backfills_scopes_and_widens_ids_on_postgres() {
         ]
     );
 }
+
+// ----- Z-E17-012: legacy system types (0034) -----
+
+/// System types from the old schema that no migration creates ("Tracker" in
+/// production), added before the Sync v2 migrations, as production has them.
+const LEGACY_TYPES: &[&str] = &[
+    "INSERT INTO item_type (type_id, name, description, account_id) VALUES
+        (900, 'Tracker', '', NULL), (901, 'Habit', '', NULL)",
+    "INSERT INTO item_item_type_link (item_id, type_id) VALUES (20, 900), (10, 900), (11, 900)",
+];
+
+/// (type_id, name, scope_id, account_id) of every type, by ID.
+const TYPES: &str = "SELECT type_id, name, scope_id, account_id FROM item_type
+    WHERE type_id >= 500 OR name IN ('Plan', 'Tracker') ORDER BY type_id";
+
+type TypeRow = (i64, String, Option<i64>, Option<i64>);
+
+fn legacy_expected(plan: TypeRow) -> Vec<TypeRow> {
+    vec![
+        plan,
+        (500, "Book".into(), Some(1), Some(1)),
+        // Used by two of scope 1's items and one of scope 2's: scope 1's.
+        (900, "Tracker".into(), Some(1), Some(1)),
+        // Unused: the first scope's.
+        (901, "Habit".into(), Some(1), Some(1)),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn legacy_system_types_become_scope_types_on_sqlite() {
+    let (pool, migrator) = sqlite_before_0028().await;
+    for statement in OLD_DATA.iter().chain(LEGACY_TYPES) {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+    migrator.run(&pool).await.unwrap();
+    let types: Vec<TypeRow> = sqlx::query_as(TYPES).fetch_all(&pool).await.unwrap();
+    let plan = types[0].clone();
+    assert_eq!((plan.1.as_str(), plan.2, plan.3), ("Plan", None, None), "Plan stays a system type");
+    assert_eq!(types, legacy_expected(plan));
+    let unscoped: i64 = sqlx::query_scalar(COUNT_UNSCOPED).fetch_one(&pool).await.unwrap();
+    assert_eq!(unscoped, 0);
+    // Only the binary's own system types are left to travel by name.
+    let repos = get_sqlite_repos(pool);
+    let system: Vec<String> = repos.sync.system_types().unwrap().into_iter().map(|r| r.name).collect();
+    assert!(!system.iter().any(|n| n == "Tracker" || n == "Habit"), "{system:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "starts a PostgreSQL container; requires a running Docker daemon"]
+async fn legacy_system_types_become_scope_types_on_postgres() {
+    let (pool, _container) = postgres_container().await;
+    let migrator = sqlx::migrate!("migrations/postgres");
+    let before: Vec<_> = migrator.iter().filter(|m| m.version < 27).cloned().collect();
+    sqlx::migrate::Migrator { migrations: before.into(), ..sqlx::migrate::Migrator::DEFAULT }
+        .run(&pool)
+        .await
+        .unwrap();
+    for statement in OLD_DATA.iter().chain(LEGACY_TYPES) {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+    sqlx::query("SELECT setval('account_account_id_seq', 2)").execute(&pool).await.unwrap();
+    migrator.run(&pool).await.unwrap();
+    let types: Vec<TypeRow> = sqlx::query_as(TYPES).fetch_all(&pool).await.unwrap();
+    let plan = types[0].clone();
+    assert_eq!((plan.1.as_str(), plan.2, plan.3), ("Plan", None, None), "Plan stays a system type");
+    assert_eq!(types, legacy_expected(plan));
+    let unscoped: i64 = sqlx::query_scalar(COUNT_UNSCOPED).fetch_one(&pool).await.unwrap();
+    assert_eq!(unscoped, 0);
+}
