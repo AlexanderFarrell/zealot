@@ -91,6 +91,11 @@ impl LuaRuleRunner {
     }
 
     async fn run_event_rules_inner(&self, event: ZealotEvent) -> Vec<RuleRunResult> {
+        // A replica never fires event rules: its edits fire them once they
+        // reach the hub (Spec R18, S9).
+        if !self.services.sync.runs_rules() {
+            return vec![];
+        }
         let account_id = *event.account_id();
         let trigger_kind = event.trigger_kind();
 

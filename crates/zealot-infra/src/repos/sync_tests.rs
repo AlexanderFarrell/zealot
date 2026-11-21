@@ -1468,3 +1468,82 @@ async fn hub_dies(engine: Engine, repos: ZealotRepos) {
 }
 
 both!(hub_dies, hub_dies_on_sqlite, hub_dies_on_postgres_hub);
+
+// ----- Z-E17-012: agent on the laptop (S10) -----
+
+/// S10: an agent on the laptop writes as its own user. Its edits reach the
+/// hub under its own key, never Alexander's, and the hub's history shows the
+/// agent.
+async fn agent_on_the_laptop(engine: Engine, repos: ZealotRepos) {
+    let note = add_item(&svc(&repos), "Note", &[]);
+    let p = pair(engine, repos).await;
+    let me = account();
+    let before = content(&p.hub, note);
+    p.hub_engine.exec(
+        "INSERT INTO account (account_id, username, email, password, kind) VALUES (3, 'codex', 'codex@agent.invalid', '!', 'agent')",
+    );
+    let scope = p.replica_repos.sync.list_scope_ids().unwrap()[0];
+    p.hub_engine.exec(&format!(
+        "INSERT INTO scope_member (scope_id, account_id, role) VALUES ({scope}, 3, 'editor')"
+    ));
+    p.sync();
+    let codex = Account {
+        account_id: id(3),
+        username: "codex".into(),
+        email: Email::try_from("codex@agent.invalid".to_string()).unwrap(),
+        ..account()
+    };
+
+    // The agent edits on the laptop.
+    edit(&p.replica, note, None, Some("Tidied by codex."), &codex);
+    let local = revisions(&p.replica, note);
+    assert!(
+        local
+            .iter()
+            .any(|r| r.field == "content" && r.account_id == Some(id(3)) && r.state == "pending"),
+        "the laptop records the agent: {local:?}"
+    );
+
+    // Without the agent's key the daemon holds its edit; it never pushes it
+    // under Alexander's key.
+    let held = p.replica.sync.sync_now(&p.without_key(3)).unwrap();
+    assert_eq!(held.held, 1, "{held:?}");
+    assert_eq!(content(&p.hub, note), before, "nothing reached the hub");
+
+    // With its key, the edit lands, by the agent.
+    let mut link = p.link.clone();
+    link.keys.insert(3, codex.clone());
+    let report = p.replica.sync.sync_now(&link).unwrap();
+    assert_eq!((report.rejected, report.lost, report.held), (0, 0, 0), "{report:?}");
+    assert_eq!(content(&p.hub, note), "Tidied by codex.");
+    let on_hub = revisions(&p.hub, note);
+    let by_agent = on_hub
+        .iter()
+        .find(|r| r.field == "content" && r.after == Some(json!("Tidied by codex.")))
+        .unwrap();
+    assert_eq!(by_agent.account_id, Some(id(3)), "the agent, not Alexander");
+    assert_eq!(by_agent.device.as_deref(), Some(DEVICE));
+    assert_eq!(by_agent.state, "accepted");
+    assert!(
+        !on_hub
+            .iter()
+            .any(|r| r.after == Some(json!("Tidied by codex.")) && r.account_id == Some(me.account_id)),
+        "the agent's edit is never recorded as Alexander's: {on_hub:?}"
+    );
+
+    // A change set claiming to be the agent's, pushed under Alexander's key,
+    // is refused by the hub.
+    edit(&p.replica, note, None, Some("Again by codex."), &codex);
+    let pending = p.replica_repos.revision.list_pending().unwrap();
+    assert!(!pending.is_empty());
+    let mut forged = p.link.clone();
+    forged.keys.insert(3, me.clone());
+    let refused = p.replica.sync.sync_now(&forged);
+    assert_eq!(content(&p.hub, note), "Tidied by codex.", "{refused:?}");
+}
+
+both!(
+    agent_on_the_laptop,
+    agent_on_the_laptop_on_sqlite,
+    agent_on_the_laptop_on_postgres_hub
+);

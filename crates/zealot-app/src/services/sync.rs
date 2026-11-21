@@ -24,6 +24,7 @@ use serde_json::Value;
 use zealot_domain::{
     account::{Account, CreateAccountDto},
     common::id::Id,
+    item::Item,
     scope::ScopeRole,
 };
 
@@ -31,7 +32,7 @@ use crate::{
     change_set::{ChangeOptions, ChangeSets, now_ms},
     join::{JoinMember, JoinRequest, JoinResponse, Remap, mentions_ids},
     merge::merge3,
-    ports::media::MediaPort,
+    ports::{events::ZealotEvent, media::MediaPort},
     repos::{
         account::AccountRepo,
         common::RepoError,
@@ -277,6 +278,14 @@ impl SyncService {
 
     fn role(&self) -> Result<NodeRole, SyncError> {
         Ok(self.repo.id_counter()?.role)
+    }
+
+    /// Whether this server runs scheduled and event rules: the hub or a
+    /// standalone install does, a replica never does (Spec R18, Design §6).
+    /// Manual runs work everywhere. If the role can't be read, rules run,
+    /// as they did before Sync v2.
+    pub fn runs_rules(&self) -> bool {
+        self.role().map_or(true, |role| role != NodeRole::Replica)
     }
 
     /// On the hub: a lease of [`LEASE_SIZE`] IDs for the caller's device.
@@ -584,7 +593,19 @@ impl SyncService {
         }
 
         let author = account.clone();
-        let media_before = self.media_rows(plan.iter().map(|rp| (rp.row.table, rp.row.row_id)))?;
+        // Items as they were, for the events the accepted writes emit.
+        let items_before: HashMap<Id, Item> = plan
+            .iter()
+            .filter(|rp| rp.row.table == SyncTable::Item && rp.exists && !rp.writes.is_empty())
+            .filter_map(|rp| {
+                p.item
+                    .get_item_by_id(&rp.row.row_id, account)
+                    .ok()
+                    .flatten()
+                    .map(|item| (rp.row.row_id, item))
+            })
+            .collect();
+        let media_before =self.media_rows(plan.iter().map(|rp| (rp.row.table, rp.row.row_id)))?;
         let applied = p.change_sets.run_with(
             ChangeOptions {
                 account_id: account.account_id,
@@ -648,6 +669,7 @@ impl SyncService {
             return self.reject(&cs, edited_at, device, names, err.to_string());
         }
         self.follow_media(media_before);
+        self.emit_accepted(account, edited_at, &plan, &items_before);
 
         let mut results = Vec::new();
         for rp in &plan {
@@ -682,6 +704,95 @@ impl SyncService {
             reason: None,
             fields: results,
         })
+    }
+
+    /// On the hub, after a pushed change set is applied: emit the events a
+    /// local edit would have, for the writes that landed, so event rules fire
+    /// once, on the hub, at the edit's time (Spec R18, S9; Design §6). Lost
+    /// and rejected changes never get here. Comments, time blocks and other
+    /// tables emit nothing yet, as no rule trigger needs them from a push.
+    fn emit_accepted(
+        &self,
+        account: &Account,
+        edited_at: i64,
+        plan: &[RowPlan],
+        before: &HashMap<Id, Item>,
+    ) {
+        let p = self.parts();
+        for rp in plan
+            .iter()
+            .filter(|rp| rp.row.table == SyncTable::Item && (!rp.exists || !rp.writes.is_empty()))
+        {
+            let item_id = rp.row.row_id;
+            let after = p.item.get_item_by_id(&item_id, account).ok().flatten();
+            let written = |f: &str| rp.writes.iter().any(|(field, _)| field == f);
+            if rp
+                .writes
+                .iter()
+                .any(|(field, value)| field == "deleted" && value.as_ref().is_some_and(|v| !v.is_null()))
+            {
+                p.item.emit(ZealotEvent::ItemDeleted {
+                    account_id: account.account_id,
+                    edited_at,
+                    item_id,
+                });
+                continue;
+            }
+            let Some(after) = after else { continue };
+            if !rp.exists {
+                p.item.emit(ZealotEvent::ItemCreated {
+                    account_id: account.account_id,
+                    edited_at,
+                    item: after,
+                });
+                continue;
+            }
+            let Some(before) = before.get(&item_id) else {
+                continue;
+            };
+            if written("title") || written("content") {
+                p.item.emit(ZealotEvent::ItemUpdated {
+                    account_id: account.account_id,
+                    edited_at,
+                    item: after.clone(),
+                });
+            }
+            for (field, _) in &rp.writes {
+                let Some(key) = field.strip_prefix("attr:") else {
+                    continue;
+                };
+                p.item.emit(ZealotEvent::AttributeSet {
+                    account_id: account.account_id,
+                    edited_at,
+                    item: after.clone(),
+                    attribute_key: key.to_string(),
+                    old_value: before.attributes.get(key).cloned(),
+                    new_value: after.attributes.get(key).cloned(),
+                });
+            }
+            if written("types") {
+                let names = |item: &Item| -> HashSet<String> {
+                    item.types.iter().map(|t| t.name.clone()).collect()
+                };
+                let (was, now) = (names(before), names(&after));
+                for type_name in now.difference(&was) {
+                    p.item.emit(ZealotEvent::TypeAssigned {
+                        account_id: account.account_id,
+                        edited_at,
+                        item: after.clone(),
+                        type_name: type_name.clone(),
+                    });
+                }
+                for type_name in was.difference(&now) {
+                    p.item.emit(ZealotEvent::TypeUnassigned {
+                        account_id: account.account_id,
+                        edited_at,
+                        item: after.clone(),
+                        type_name: type_name.clone(),
+                    });
+                }
+            }
+        }
     }
 
     /// Validate a pushed change set: tables and rows known, the user may
