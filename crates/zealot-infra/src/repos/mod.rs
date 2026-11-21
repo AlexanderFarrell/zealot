@@ -14,10 +14,17 @@ mod override_sets;
 pub(crate) const ID_CHUNK: usize = 500;
 pub mod mysql;
 pub mod postgres;
+pub(crate) mod account_common;
+pub(crate) mod revision_common;
+pub(crate) mod sync_common;
 pub mod sqlite;
 
 #[cfg(test)]
 mod archive_tests;
+#[cfg(test)]
+mod id_lease_tests;
+#[cfg(test)]
+mod sync_tests;
 #[cfg(test)]
 mod statement_cache_tests;
 #[cfg(test)]
@@ -42,6 +49,14 @@ mod type_default_override_tests;
 mod unknown_required_attribute_tests;
 #[cfg(test)]
 mod scale_tests;
+#[cfg(test)]
+mod scope_tests;
+#[cfg(test)]
+mod revision_tests;
+#[cfg(test)]
+mod history_tests;
+#[cfg(test)]
+mod agents_devices_tests;
 #[cfg(test)]
 mod type_count_tests;
 #[cfg(test)]

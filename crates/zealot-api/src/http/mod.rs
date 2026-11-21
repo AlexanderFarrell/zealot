@@ -5,6 +5,7 @@ mod auth;
 mod comment;
 pub mod common;
 mod health;
+mod history;
 mod item;
 mod item_type;
 mod media;
@@ -13,6 +14,7 @@ mod planner;
 mod repeat;
 mod rule;
 mod statistic;
+mod sync;
 mod time_block;
 mod view;
 
@@ -59,6 +61,8 @@ fn build_router(state: AppState) -> Router {
         .nest("/auth", auth::routes(state.clone()))
         .nest("/comment", comment::routes(state.clone()))
         .nest("/analysis", analysis::routes(state.clone()))
+        .nest("/history", history::routes(state.clone()))
+        .nest("/sync", sync::routes(state.clone()))
         .nest("/item", item::routes(state.clone()))
         .nest("/item_type", item_type::routes(state.clone()))
         .nest("/attribute", attribute::routes(state.clone()))
@@ -69,6 +73,7 @@ fn build_router(state: AppState) -> Router {
         .nest("/statistic", statistic::routes(state.clone()))
         .nest("/time_block", time_block::routes(state.clone()))
         .nest("/view", view::routes(state.clone()))
+        .layer(axum::middleware::from_fn(middleware::request_device_scope))
         .layer(cors)
         .layer(
             TraceLayer::new_for_http()

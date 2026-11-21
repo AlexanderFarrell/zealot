@@ -1,4 +1,5 @@
 mod backup;
+mod local;
 
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
@@ -35,6 +36,139 @@ struct Cli {
 enum Command {
     Backup(Backup),
     Restore(Restore),
+    /// Serve in local mode: this machine's daemon, on SQLite in a data
+    /// folder, listening on localhost only.
+    Local(Local),
+    /// Set up and manage this machine's replica of a hub.
+    Replica(Replica),
+    /// Manage people on this server.
+    User(User),
+}
+#[derive(Args)]
+struct User {
+    /// A local data folder; without it, the server's own database from the
+    /// environment (DATABASE, DB_FILENAME...).
+    #[arg(long)]
+    data_dir: Option<PathBuf>,
+    #[command(subcommand)]
+    command: UserCommand,
+}
+#[derive(Subcommand)]
+enum UserCommand {
+    /// Give a person a new password, printed once. For a promoted hub,
+    /// whose people came from a replica with no passwords.
+    SetPassword {
+        #[arg(long)]
+        username: String,
+    },
+}
+#[derive(Args)]
+struct DataDir {
+    /// Data folder (default: the OS app data folder, `zealot` inside it).
+    #[arg(long)]
+    data_dir: Option<PathBuf>,
+    #[arg(long)]
+    port: Option<i32>,
+}
+#[derive(Args)]
+struct Local {
+    #[command(flatten)]
+    dir: DataDir,
+    #[command(subcommand)]
+    command: Option<LocalCommand>,
+}
+#[derive(Subcommand)]
+enum LocalCommand {
+    /// First run without a hub: a local user and their notebook, with no
+    /// password. Prints a local token.
+    Init {
+        #[arg(long)]
+        username: String,
+    },
+    /// Join a hub: upload this standalone notebook as a new scope you own
+    /// there, renumbered into the hub's IDs, and become a replica of it. The
+    /// old database is kept as zealot.db.pre-join. The password comes from
+    /// ZEALOT_HUB_PASSWORD or a prompt.
+    Join {
+        #[arg(long)]
+        hub: String,
+        /// Your user on the hub.
+        #[arg(long)]
+        username: String,
+        /// This device's name on the hub (default: the host name).
+        #[arg(long)]
+        device: Option<String>,
+        /// Where hub keys are kept: keychain, or file for tests and demos.
+        #[arg(long, default_value = "keychain")]
+        key_store: String,
+        /// A local user who is an existing hub user, as local=hub. Other
+        /// local users become new hub users. Repeatable.
+        #[arg(long = "map")]
+        maps: Vec<String>,
+        /// The local person joining, when the notebook has more than one.
+        #[arg(long)]
+        local_user: Option<String>,
+    },
+}
+#[derive(Args)]
+struct Replica {
+    #[command(flatten)]
+    dir: DataDir,
+    #[command(subcommand)]
+    command: ReplicaCommand,
+}
+#[derive(Subcommand)]
+enum ReplicaCommand {
+    /// Sign in to a hub and copy every scope you belong to into an empty
+    /// data folder. The password comes from ZEALOT_HUB_PASSWORD or a prompt.
+    Init {
+        #[arg(long)]
+        hub: String,
+        #[arg(long)]
+        username: String,
+        /// This device's name on the hub (default: the host name).
+        #[arg(long)]
+        device: Option<String>,
+        /// Where hub keys are kept: keychain, or file for tests and demos.
+        #[arg(long, default_value = "keychain")]
+        key_store: String,
+    },
+    /// Keep the hub key of another local user (an agent), issued on the hub
+    /// for this device, so their edits push under their own key.
+    AddKey {
+        #[arg(long)]
+        username: String,
+        #[arg(long)]
+        key: String,
+    },
+    /// Make a local token for a user of this database.
+    Token {
+        #[arg(long)]
+        username: String,
+        #[arg(long, default_value = "local")]
+        device: String,
+    },
+    /// Show the hub, device and which users have a key.
+    Status,
+    /// Download every media file (on), or only files when opened (off).
+    KeepAllMedia {
+        #[arg(value_parser = ["on", "off"])]
+        setting: String,
+    },
+    /// The hub is lost: make this replica's data the new hub. Run it on a
+    /// copy of the data folder on the new server. Sets USERNAME's password
+    /// (ZEALOT_HUB_PASSWORD or a prompt).
+    Promote {
+        #[arg(long)]
+        username: String,
+    },
+    /// Move this replica to a promoted hub: sign in again, keep what it
+    /// made offline, and re-send what the new hub lacks. Stop the daemon
+    /// first.
+    Repoint {
+        #[arg(long)]
+        hub: String,
+    },
 }
 #[derive(Args)]
 struct Backup {
@@ -77,10 +211,89 @@ async fn main() -> Result<(), String> {
         .init();
 
     let cli = Cli::parse();
-    let config = ZealotConfig::load_from_env();
-    if let Some(command) = cli.command {
-        return operator(command, &config);
-    }
+    let config = match cli.command {
+        None => ZealotConfig::load_from_env(),
+        Some(Command::Local(l)) => {
+            let config = local_mode(l.dir)?;
+            match l.command {
+                Some(LocalCommand::Init { username }) => {
+                    return local::init_standalone(&config, &username).await;
+                }
+                Some(LocalCommand::Join {
+                    hub,
+                    username,
+                    device,
+                    key_store,
+                    maps,
+                    local_user,
+                }) => {
+                    return local::join(
+                        &config,
+                        local::Join {
+                            hub,
+                            username,
+                            device: device.unwrap_or_else(host_name),
+                            key_store,
+                            maps,
+                            local_user,
+                        },
+                    )
+                    .await;
+                }
+                None => {}
+            }
+            config
+        }
+        Some(Command::Replica(r)) => {
+            let config = local_mode(r.dir)?;
+            return match r.command {
+                ReplicaCommand::Init {
+                    hub,
+                    username,
+                    device,
+                    key_store,
+                } => {
+                    local::init(
+                        &config,
+                        local::Init {
+                            hub,
+                            username,
+                            device: device.unwrap_or_else(host_name),
+                            key_store,
+                        },
+                    )
+                    .await
+                }
+                ReplicaCommand::AddKey { username, key } => {
+                    local::add_key(&config, &username, &key).await
+                }
+                ReplicaCommand::Token { username, device } => {
+                    local::token(&config, &username, &device).await
+                }
+                ReplicaCommand::Status => local::status(&config),
+                ReplicaCommand::KeepAllMedia { setting } => {
+                    local::keep_all_media(&config, setting == "on")
+                }
+                ReplicaCommand::Promote { username } => local::promote(&config, &username).await,
+                ReplicaCommand::Repoint { hub } => local::repoint(&config, &hub).await,
+            };
+        }
+        Some(Command::User(u)) => {
+            let config = match u.data_dir {
+                Some(dir) => local_mode(DataDir {
+                    data_dir: Some(dir),
+                    port: None,
+                })?,
+                None => ZealotConfig::load_from_env(),
+            };
+            return match u.command {
+                UserCommand::SetPassword { username } => {
+                    local::user_set_password(&config, &username).await
+                }
+            };
+        }
+        Some(command) => return operator(command, &ZealotConfig::load_from_env()),
+    };
     // This happens before get_repo_from_config, whose successful connection applies migrations.
     if config.backup_enabled && source_exists(&config) {
         backup::create(&config, None, "pre-start")
@@ -111,6 +324,29 @@ async fn main() -> Result<(), String> {
     let state = AppState::new(repos, ports);
 
     zealot_app::scheduler::start(state.clone());
+    if let Some((path, replica)) = local::replica_config(&config)? {
+        let hub = replica.hub(&path)?;
+        state.services.sync.set_hub(&replica.hub_url, Arc::new(hub));
+        state
+            .services
+            .sync
+            .set_keep_all_media(replica.keep_all_media);
+        start_sync_loop(state.services.sync.clone(), config.sync_interval_secs);
+        tracing::info!(hub = %replica.hub_url, device = %replica.device, "replica of hub");
+    } else {
+        // The hub (or a standalone install) lists files from before the
+        // manifest, or copied in by hand.
+        let sync = state.services.sync.clone();
+        tokio::spawn(async move {
+            match tokio::task::block_in_place(|| sync.scan_all_media()) {
+                Ok(0) => {}
+                Ok(n) => {
+                    tracing::info!(changed = n, "media manifest updated from the media folder")
+                }
+                Err(err) => tracing::error!(%err, "media scan failed"),
+            }
+        });
+    }
     if config.backup_enabled {
         start_backup_schedule(config.clone());
     }
@@ -163,6 +399,9 @@ fn operator(command: Command, config: &ZealotConfig) -> Result<(), String> {
                 }
             }
         }
+        Command::Local(_) | Command::Replica(_) | Command::User(_) => {
+            unreachable!("handled in main")
+        }
         Command::Restore(r) => {
             backup::restore(config, &r.bundle, r.force)?;
             output(
@@ -208,6 +447,54 @@ fn start_backup_schedule(config: ZealotConfig) {
                 Ok(Ok(_)) => tracing::info!("scheduled backup completed"),
                 Ok(Err(e)) => tracing::error!(error=%e,"scheduled backup failed"),
                 Err(e) => tracing::error!(error=%e,"scheduled backup task failed"),
+            }
+        }
+    });
+}
+
+fn local_mode(dir: DataDir) -> Result<ZealotConfig, String> {
+    let data = dir.data_dir.unwrap_or_else(local::default_data_dir);
+    std::fs::create_dir_all(&data).map_err(|e| format!("{}: {e}", data.display()))?;
+    Ok(local::local_config(&data, dir.port))
+}
+
+fn host_name() -> String {
+    std::process::Command::new("hostname")
+        .arg("-s")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "laptop".into())
+}
+
+/// Push and pull every few seconds while the hub answers (Design §4
+/// "When"). Offline, each try fails quietly and the next one retries.
+fn start_sync_loop(sync: Arc<zealot_app::services::sync::SyncService>, every_secs: u64) {
+    tokio::spawn(async move {
+        let mut timer = tokio::time::interval(std::time::Duration::from_secs(every_secs.max(1)));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut was_ok = true;
+        loop {
+            timer.tick().await;
+            let result = tokio::task::block_in_place(|| sync.sync_configured());
+            match result {
+                Ok(report) => {
+                    if !was_ok {
+                        tracing::info!("sync with the hub works again");
+                    }
+                    if report.pushed + report.pulled > 0 {
+                        tracing::info!(?report, "synced");
+                    }
+                    was_ok = true;
+                }
+                Err(err) => {
+                    if was_ok {
+                        tracing::warn!(error = %err, "sync with the hub failed; retrying");
+                    }
+                    was_ok = false;
+                }
             }
         }
     });

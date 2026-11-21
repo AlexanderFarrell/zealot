@@ -14,10 +14,14 @@ use zealot_domain::{
     },
 };
 
-use crate::repos::{
-    attribute::AttributeRepo,
-    common::RepoError,
-    item_type::{Backfill, ItemTypeRepo, Offender, RequiredChange},
+use crate::{
+    change_set::ChangeSets,
+    repos::{
+        attribute::AttributeRepo,
+        common::RepoError,
+        item_type::{Backfill, ItemTypeRepo, Offender, RequiredChange},
+        revision::SyncTable,
+    },
 };
 
 /// Where defaults for a required attribute come from beyond the types themselves: the attribute
@@ -112,6 +116,7 @@ pub struct ItemTypeChange {
 pub struct ItemTypeService {
     repo: Arc<dyn ItemTypeRepo>,
     defaults: Arc<dyn RequirementDefaults>,
+    change_sets: Arc<ChangeSets>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -144,7 +149,14 @@ impl ItemTypeService {
         Self {
             repo: repo.clone(),
             defaults: Arc::new(NoDefaults),
+            change_sets: Arc::new(ChangeSets::disabled()),
         }
+    }
+
+    /// Record every write as a change set with revisions.
+    pub fn with_change_sets(mut self, change_sets: &Arc<ChangeSets>) -> Self {
+        self.change_sets = Arc::clone(change_sets);
+        self
     }
 
     pub fn with_defaults(mut self, defaults: Arc<dyn RequirementDefaults>) -> Self {
@@ -216,6 +228,22 @@ impl ItemTypeService {
             }
             _ => BTreeMap::new(),
         };
+        self.change_sets.run_as(*account_id, None, || {
+            self.add_item_type_inner(dto, account_id, overrides)
+        })
+    }
+
+    fn add_item_type_inner(
+        &self,
+        dto: &AddItemTypeDto,
+        account_id: &Id,
+        overrides: BTreeMap<String, (Value, Attribute)>,
+    ) -> Result<Option<ItemType>, ItemTypeServiceError> {
+        // Re-creating a deleted type's name revives that row afresh.
+        if let Some((type_id, members)) = self.repo.find_deleted_item_type(&dto.name, account_id)? {
+            self.change_sets.touch(SyncTable::ItemType, &[type_id])?;
+            self.change_sets.touch(SyncTable::Item, &members)?;
+        }
         let item_type = self
             .repo
             .add_item_type(dto, account_id)
@@ -223,6 +251,7 @@ impl ItemTypeService {
         let Some(created) = item_type else {
             return Ok(None);
         };
+        self.change_sets.created(SyncTable::ItemType, created.type_id)?;
         tracing::info!(account_id = ?account_id, type_id = ?created.type_id, name = %created.name, "item type created");
         if overrides.is_empty() {
             // Read back, so the response shows what was stored.
@@ -280,16 +309,18 @@ impl ItemTypeService {
             Some(raw) => self.parse_override_changes(account_id, &desired_required, raw)?,
             None => BTreeMap::new(),
         };
-        let change = self.change_required(
-            &current,
-            account_id,
-            dto.name.clone(),
-            dto.description.clone(),
-            add,
-            remove,
-            override_changes,
-            dry_run,
-        )?;
+        let change = self.change_sets.run_as(*account_id, None, || {
+            self.change_required(
+                &current,
+                account_id,
+                dto.name.clone(),
+                dto.description.clone(),
+                add,
+                remove,
+                override_changes,
+                dry_run,
+            )
+        })?;
         tracing::info!(account_id = ?account_id, ?type_id, dry_run, "item type updated");
         Ok(Some(change))
     }
@@ -308,16 +339,19 @@ impl ItemTypeService {
         let required: HashSet<&String> = current.required_attributes.iter().collect();
         let add = unique(attr_kind_keys.iter().filter(|key| !required.contains(key)));
         Ok(self
-            .change_required(
-                &current,
-                account_id,
-                None,
-                None,
-                add,
-                Vec::new(),
-                BTreeMap::new(),
-                dry_run,
-            )?
+            .change_sets
+            .run_as(*account_id, None, || {
+                self.change_required(
+                    &current,
+                    account_id,
+                    None,
+                    None,
+                    add,
+                    Vec::new(),
+                    BTreeMap::new(),
+                    dry_run,
+                )
+            })?
             .report)
     }
 
@@ -330,16 +364,18 @@ impl ItemTypeService {
         let current = self
             .get_mutable_item_type(type_id, account_id)?
             .ok_or(ItemTypeServiceError::NotFound)?;
-        self.change_required(
-            &current,
-            account_id,
-            None,
-            None,
-            Vec::new(),
-            unique(attr_kind_keys.iter()),
-            BTreeMap::new(),
-            false,
-        )?;
+        self.change_sets.run_as(*account_id, None, || {
+            self.change_required(
+                &current,
+                account_id,
+                None,
+                None,
+                Vec::new(),
+                unique(attr_kind_keys.iter()),
+                BTreeMap::new(),
+                false,
+            )
+        })?;
         Ok(())
     }
 
@@ -570,6 +606,11 @@ impl ItemTypeService {
             });
         }
 
+        self.change_sets.touch(SyncTable::ItemType, &[current.type_id])?;
+        if !backfills.is_empty() {
+            let members = self.repo.get_item_ids_for_type_name(&current.name, account_id)?;
+            self.change_sets.touch(SyncTable::Item, &members)?;
+        }
         let mut defaults: BTreeMap<String, Option<Value>> = override_changes
             .into_iter()
             .map(|(key, change)| (key, change.map(|(raw, _)| raw)))
@@ -620,10 +661,12 @@ impl ItemTypeService {
             }
         }
 
-        let deleted = self
-            .repo
-            .delete_item_type(type_id, account_id)
-            .map_err(ItemTypeServiceError::Repo)?;
+        let deleted = self.change_sets.run_as(*account_id, None, || {
+            self.change_sets.touch(SyncTable::ItemType, &[*type_id])?;
+            self.repo
+                .delete_item_type(type_id, account_id)
+                .map_err(ItemTypeServiceError::Repo)
+        })?;
 
         if deleted {
             tracing::info!(account_id = ?account_id, ?type_id, "item type deleted");
@@ -778,6 +821,13 @@ mod tests {
         }
         fn get_item_ids_for_type_name(&self, _: &str, _: &Id) -> Result<Vec<Id>, RepoError> {
             Ok(vec![])
+        }
+        fn find_deleted_item_type(
+            &self,
+            _: &str,
+            _: &Id,
+        ) -> Result<Option<(Id, Vec<Id>)>, RepoError> {
+            Ok(None)
         }
         fn add_item_type(&self, _: &AddItemTypeDto, _: &Id) -> Result<Option<ItemType>, RepoError> {
             Ok(self.item_type.clone())

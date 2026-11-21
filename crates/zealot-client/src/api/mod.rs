@@ -7,6 +7,7 @@ pub mod account;
 pub mod attributes;
 pub mod auth;
 pub mod comments;
+pub mod history;
 pub mod item_types;
 pub mod items;
 pub mod media;
@@ -14,6 +15,7 @@ pub mod planner;
 pub mod repeats;
 pub mod rules;
 pub mod statistics;
+pub mod sync;
 pub mod time_blocks;
 pub mod views;
 

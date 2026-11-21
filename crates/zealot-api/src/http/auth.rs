@@ -10,7 +10,7 @@ use zealot_app::{app::AppState, services::auth::AuthError};
 use zealot_domain::{
     account::{
         AccountDto, CreateApiKeyResponseDto, CreateApiKeyWithCredentialsDto, LoginBasicDto,
-        RegisterBasicDto,
+        KeyIssue, RegisterBasicDto,
     },
     auth::Actor,
 };
@@ -151,10 +151,12 @@ async fn create_api_key_with_credentials(
     match state.services.auth.login_account(&login_dto).await {
         Ok((account, _token)) => {
             let label = dto.label.unwrap_or_else(|| "Mobile".to_string());
+            // Sign-in names are generic ("Desktop"), so a taken name gets a
+            // number instead of signing out the other device.
             let (record, raw_key) = state
                 .services
                 .account
-                .generate_api_key(&account.account_id, &label)
+                .generate_api_key(&account.account_id, &label, KeyIssue::NewDevice)
                 .map_err(|e| {
                     tracing::error!(account_id = ?account.account_id, %e, "failed to generate api key via credentials");
                     HttpError::Internal
@@ -163,7 +165,8 @@ async fn create_api_key_with_credentials(
             Ok(Json(CreateApiKeyResponseDto {
                 key: raw_key,
                 api_key_id: record.api_key_id.into(),
-                label: record.label,
+                label: record.device.clone(),
+                device: record.device,
                 created_at: record.created_at,
             }))
         }

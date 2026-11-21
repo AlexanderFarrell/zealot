@@ -1,15 +1,15 @@
-use sqlx::SqlitePool;
+use crate::db::SqliteDb;
 use zealot_app::repos::{common::RepoError, item_external_link::ItemExternalLinkRepo};
 use zealot_domain::{common::id::Id, item::ItemExternalLink};
 
 #[derive(Debug)]
 pub struct ItemExternalLinkSqliteRepo {
-    pool: SqlitePool,
+    pool: SqliteDb,
 }
 
 impl ItemExternalLinkSqliteRepo {
-    pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<SqliteDb>) -> Self {
+        Self { pool: pool.into() }
     }
 }
 

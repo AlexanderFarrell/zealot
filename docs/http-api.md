@@ -259,9 +259,18 @@ All endpoints require authentication.
 | Method | Path | Description |
 |---|---|---|
 | PATCH | `/account/settings` | Update account settings |
-| GET | `/account/api-keys` | List API keys |
-| POST | `/account/api-keys` | Create API key |
-| DELETE | `/account/api-keys/{id}` | Revoke API key |
+| GET | `/account/api-keys` | List your API keys |
+| POST | `/account/api-keys` | Create an API key for yourself |
+| DELETE | `/account/api-keys/{id}` | Revoke an API key |
+| GET | `/account/devices` | The Devices list |
+| POST | `/account/devices` | Issue a key for a user on a named device |
+| DELETE | `/account/devices/{id}` | Revoke a key |
+| GET | `/account/agents` | Agent users in scopes you own |
+| POST | `/account/agents` | Add an agent user |
+
+A key is one user on one device. The `label` is the device name, unique per user. A key made
+at sign-in or with `POST /account/api-keys` takes the next free name when the name is taken
+("Desktop 2"), so it never signs out another device.
 
 **PATCH /account/settings** — body is a free-form JSON object stored as account settings.
 
@@ -281,7 +290,88 @@ Returns `CreateApiKeyResponseDto` (see [Getting an API key](#getting-an-api-key)
 ]
 ```
 
-**DELETE /account/api-keys/{id}** — returns `204 No Content`.
+**DELETE /account/api-keys/{id}** and **DELETE /account/devices/{id}** revoke one of your keys,
+or a key of a user in a scope you own. They return `204 No Content`, or `404` when there is no
+such key you can revoke. A revoked key is refused at once (`401`).
+
+**GET /account/devices** lists your keys and those of every user in a scope you own (agents,
+other people), owner first. `last_used_at` is when the key last authenticated a request, at most
+a minute stale:
+
+```json
+[
+  { "api_key_id": 41, "account_id": 5, "username": "codex", "user_kind": "agent",
+    "device": "laptop", "label": "laptop", "created_at": "2026-11-19 11:02:00",
+    "last_used_at": "2026-11-19 11:05:12" }
+]
+```
+
+**POST /account/devices** issues a key and returns `CreateApiKeyResponseDto`. `user_id` is
+yours when absent; an owner may issue keys for agents in their scopes (`403` otherwise). The key
+that user had on that device is revoked.
+
+```json
+{ "user_id": 5, "device": "laptop" }
+```
+
+**POST /account/agents** adds an agent user (no password, keys only) as an editor of your home
+scope and returns `201` with `{ "account_id", "username", "created_at" }`. Names are 1 to 30
+characters and unique. An agent's edits are recorded as the agent, so history shows it and
+rollback by user can undo it. Each scope also has a rules user: rules write as it, and their
+revisions carry the rule's ID.
+
+---
+
+### Sync — `/sync`
+
+Sync v2 between a replica and its hub. Every synced row takes its ID from one counter on the hub, so an ID means the same row on every copy. A replica takes its IDs from leases.
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/sync/lease` | Issue a lease of 10,000 IDs to the calling key's device |
+| `GET` | `/sync/counter` | This server's role and where its next ID comes from |
+| `POST` | `/sync/push` | Hub: take a replica's change sets, pushed under their author's key |
+| `GET` | `/sync/pull?scope=&after=&limit=` | Hub: accepted revisions of a scope after a sequence number |
+| `GET` | `/sync/scopes` | Hub: the scopes the caller belongs to |
+| `GET` | `/sync/snapshot?scope=` | Hub: everything in one scope, for a new replica |
+| `POST` | `/sync/run` | Replica: push pending changes to the hub, then pull |
+| `GET` | `/sync/status` | Replica: its hub and how the last sync went |
+| `GET` | `/sync/conflicts?limit=` | Lost and rejected edits in the caller's scopes, newest first |
+| `GET` | `/sync/media/{id}` | Hub: a media file's bytes, by manifest row |
+| `PUT` | `/sync/media/{id}` | Hub: a replica's bytes for a manifest row, checked against its hash |
+| `GET` | `/sync/media-missing` | Hub: manifest rows in the caller's scopes whose bytes it lacks |
+
+**POST /sync/lease** needs an API key, because a lease goes to that key's device; a browser session gets `400`. A replica answers `409`: only the hub issues leases. Concurrent requests never get overlapping blocks. IDs run from `start_id` up to, not including, `end_id`.
+
+```json
+{ "lease_id": 3, "start_id": 40001, "end_id": 50001, "device": "laptop" }
+```
+
+**GET /sync/counter** returns `{ "role": "hub" | "replica", "next_id", "end_id", "remaining" }`. On the hub, `end_id` and `remaining` are `null` because its counter has no end. On a replica, `remaining` counts the IDs left in the active lease and in queued leases.
+
+**POST /sync/push** (hub, API key). Body `{ "change_sets": [{ "change_set_id", "account_id", "device", "edited_at", "revisions": [...] }] }`, where each revision is a stored revision on the wire (system types and kinds named, see `docs/migrations.md`). A change set whose `account_id` isn't the key's user is `refused` and not stored; the replica keeps it pending. Otherwise the hub checks the user's role in every scope the change set touches, that existing rows stay in their scope, and that new rows take IDs from a lease issued to the key's device. A failure **rejects the whole change set**: it is kept on the hub as rejected revisions (shown in Conflicts) and never applied. An accepted change set is settled field by field, comparing the revision's `before` with what the hub holds now:
+
+- unchanged since the edit was made → the value lands (`accepted`);
+- an item body changed on both sides → three-way line merge from `before`; two appends both survive, the one the hub had first coming first (`merged`);
+- otherwise → the edit made later wins, by its `edited_at` clamped to the hub's clock (ties go to the one arriving later). A pushed value that loses is stored as a `lost` revision; a hub value that loses has its revision marked `lost`. Multi-value fields (Parent, lists, types) count as one whole value.
+
+Accepted fields are applied as one change set by the author on the pushing device, at the edit's time, so event rules see when the edit was made. The answer lists, per change set, its `outcome` (`accepted`, `rejected`, `refused`), a `reason`, and per field its `outcome`, `hub_seq`, and the hub's `value` afterwards. The same push sent twice applies once.
+
+**GET /sync/pull** (hub, member of the scope) returns `{ "scope_id", "revisions", "seq", "members" }`: accepted revisions numbered after `after`, in hub order, at most `limit` (default and maximum 500), the scope's current sequence, and its users (`account_id`, `username`, `email`, `given_name`, `surname`, `kind`, `role`; never passwords or keys). The replica keeps its users and roles the hub's.
+
+**GET /sync/scopes** (hub) returns `{ "scopes": [{ "scope_id", "name", "role" }] }`.
+
+**GET /sync/snapshot** (hub, member of the scope) returns `{ "scope", "seq", "members", "rows" }`: every row of the scope, deleted ones included, as `{ "table", "row_id", "fields", "times" }`, where `fields` are the synced fields as revisions carry them (system types and kinds named) and `times` an item's created and updated times in Unix seconds. `seq` is read first; an edit landing meanwhile is in the rows and is pulled again, which changes nothing. A new replica installs it with `zealot-server replica init`.
+
+**Moments on the wire** (comment `time`, statistic `occurred_at`, date attributes) are Unix seconds on both engines.
+
+**POST /sync/run** (replica) asks for a new lease when under half a lease of IDs is left, pushes pending change sets in order, each user's under their own key, then pulls every scope it holds until caught up. The hub and keys are the ones `zealot-server replica init` set up (`replica.json` beside the database, keys in the OS keychain); the daemon also runs this every few seconds by itself. Pulled revisions are applied in hub order and stored in the replica's history under the hub's numbers. **A field with a pending local edit keeps the local value**; that edit goes up next and the hub settles it. Where the hub holds something else after a push (merged, lost, rejected), the replica takes the hub's value; a rejected new row is deleted. Returns `{ "pushed", "accepted", "merged", "lost", "rejected", "held", "held_users", "pulled", "kept_local" }`. `held` counts change sets left pending because their user has no key here or the hub refused the key. On a hub it answers `409`; with no hub set up, `409` too.
+
+**GET /sync/status** returns `{ "role", "configured", "hub_url", "last_run", "last_ok", "last_error", "last_report", "ids_left" }` (times in milliseconds). A revoked key shows as `last_error` `"hub: refused: 401 ..."`; local work carries on.
+
+**Media** (Design §5). `media_file` is a synced manifest: one row per file with its `path` (relative to the scope owner's media folder), `size`, SHA-256 `hash` and `deleted`. Uploads, renames and deletes through `/media` record it; the hub also scans its media folder at start for files the manifest doesn't list. A replica pulls the manifest like any row. Bytes come from `GET /sync/media/{id}` on first open, or after each sync with "keep all media" on (`zealot-server replica keep-all-media on`, off by default), and are refused if they don't match the hash. Bytes made on a replica go up with `PUT /sync/media/{id}` after the row is pushed (editors and owners only; wrong bytes get `400`). A rename or delete that arrives by sync moves or removes the file; a changed hash removes the stale bytes until they are fetched again. Files of users who own no scope (agents) stay outside the manifest.
+
+**GET /sync/conflicts** returns `{ "entries": [{ "revision_id", "state": "lost" | "rejected", "table", "row_id", "item_id", "item_title", "field", "before", "after", "current", "user", "device", "edited_at" }] }`. `after` is the value that didn't land and `current` what the field holds now.
 
 ---
 

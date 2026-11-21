@@ -1,7 +1,11 @@
 pub mod app;
+pub mod change_set;
 pub mod clock;
 pub mod config;
+pub mod join;
+pub mod merge;
 pub mod ports;
 pub mod repos;
 pub mod scheduler;
 pub mod services;
+pub mod sync;

@@ -55,15 +55,15 @@ const WORKLOAD: &[&str] = &[
     "DELETE FROM account WHERE account_id = 2",
 ];
 
-const COMPUTED: &str = "SELECT CAST(i.account_id AS BIGINT), CAST(l.type_id AS BIGINT),
+const COMPUTED: &str = "SELECT CAST(i.scope_id AS BIGINT), CAST(l.type_id AS BIGINT),
         CAST(COUNT(*) AS BIGINT), CAST(COUNT(a.item_id) AS BIGINT)
      FROM item_item_type_link l
      JOIN item i ON i.item_id = l.item_id
      LEFT JOIN attribute a ON a.item_id = i.item_id AND a.key = 'Archived' AND a.value_int = 1
-     GROUP BY i.account_id, l.type_id ORDER BY 1, 2";
+     GROUP BY i.scope_id, l.type_id ORDER BY 1, 2";
 
 /// Emptied counters stay as zero rows; they are the same as no row.
-const STORED: &str = "SELECT CAST(account_id AS BIGINT), CAST(type_id AS BIGINT),
+const STORED: &str = "SELECT CAST(scope_id AS BIGINT), CAST(type_id AS BIGINT),
         CAST(total_count AS BIGINT), CAST(archived_count AS BIGINT)
      FROM item_type_count WHERE total_count <> 0 OR archived_count <> 0 ORDER BY 1, 2";
 
@@ -175,7 +175,7 @@ async fn summary_reads_stored_counts_and_repair_recomputes_them_on_sqlite() {
         || sqlite_counts(&pool, STORED),
         || sqlite_counts(&pool, COMPUTED),
         || async {
-            sqlx::query("UPDATE item_type_count SET total_count = 99 WHERE account_id = 1")
+            sqlx::query("UPDATE item_type_count SET total_count = 99 WHERE scope_id = 1")
                 .execute(&pool)
                 .await
                 .unwrap();
@@ -219,7 +219,7 @@ async fn summary_reads_stored_counts_and_repair_recomputes_them_on_postgres() {
         || postgres_counts(&pool, STORED),
         || postgres_counts(&pool, COMPUTED),
         || async {
-            sqlx::query("UPDATE item_type_count SET total_count = 99 WHERE account_id = 1")
+            sqlx::query("UPDATE item_type_count SET total_count = 99 WHERE scope_id = 1")
                 .execute(&pool)
                 .await
                 .unwrap();

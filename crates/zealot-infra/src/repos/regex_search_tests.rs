@@ -135,8 +135,8 @@ async fn seed_sqlite() -> SqlitePool {
         .unwrap();
     sqlx::query(
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
-         INSERT INTO item (title, content, account_id)
-         SELECT 'Filler ' || i, 'filler body ' || i, 1 FROM n",
+         INSERT INTO item (item_id, title, content, account_id)
+         SELECT 100000 + i, 'Filler ' || i, 'filler body ' || i, 1 FROM n",
     )
     .bind(FILLER_ROWS)
     .execute(&pool)
@@ -144,7 +144,9 @@ async fn seed_sqlite() -> SqlitePool {
     .unwrap();
     for (title, content, heading) in ROWS {
         let item_id: i64 = sqlx::query_scalar(
-            "INSERT INTO item (title, content, account_id) VALUES (?, ?, 1) RETURNING item_id",
+            "INSERT INTO item (item_id, title, content, account_id)
+             VALUES ((SELECT next_id FROM id_counter WHERE end_id IS NULL OR next_id < end_id), ?, ?, 1)
+             RETURNING item_id",
         )
         .bind(title)
         .bind(content)
@@ -183,7 +185,7 @@ async fn seed_postgres(pool: &PgPool) {
     .await
     .unwrap();
     for (title, content, heading) in ROWS {
-        let item_id: i32 = sqlx::query_scalar(
+        let item_id: i64 = sqlx::query_scalar(
             "INSERT INTO item (title, content, account_id) VALUES ($1, $2, 1) RETURNING item_id",
         )
         .bind(title)

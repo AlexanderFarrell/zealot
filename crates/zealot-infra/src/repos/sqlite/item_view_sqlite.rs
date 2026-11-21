@@ -1,15 +1,15 @@
-use sqlx::SqlitePool;
+use crate::db::SqliteDb;
 use zealot_app::repos::{common::RepoError, item_view::ItemViewRepo};
 use zealot_domain::common::id::Id;
 
 #[derive(Debug)]
 pub struct ItemViewSqliteRepo {
-    pool: SqlitePool,
+    pool: SqliteDb,
 }
 
 impl ItemViewSqliteRepo {
-    pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<SqliteDb>) -> Self {
+        Self { pool: pool.into() }
     }
 }
 
@@ -49,7 +49,7 @@ impl ItemViewRepo for ItemViewSqliteRepo {
                     "SELECT iv.item_id, COUNT(*) as cnt
                      FROM item_view iv
                      INNER JOIN item i ON i.item_id = iv.item_id
-                     WHERE i.account_id = ? AND (? OR NOT EXISTS (SELECT 1 FROM attribute a WHERE a.item_id = i.item_id AND a.key = 'Archived' AND a.value_int = 1))
+                     WHERE (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND i.deleted IS NULL) AND (? OR NOT EXISTS (SELECT 1 FROM attribute a WHERE a.item_id = i.item_id AND a.key = 'Archived' AND a.value_int = 1))
                      GROUP BY iv.item_id
                      ORDER BY cnt DESC
                      LIMIT ?",

@@ -1,5 +1,6 @@
 pub mod analysis;
 pub mod automation;
+pub mod history;
 pub mod media;
 pub mod planner;
 pub mod statistic;
@@ -76,6 +77,7 @@ impl ZealotServer {
         router.merge(Self::statistic_tool_router());
         router.merge(Self::analysis_tool_router());
         router.merge(Self::view_tool_router());
+        router.merge(Self::history_tool_router());
         router
     }
 }

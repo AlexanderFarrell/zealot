@@ -77,10 +77,13 @@ pub fn week_start(date: NaiveDate) -> NaiveDate {
     date - Duration::days(date.weekday().num_days_from_monday() as i64)
 }
 
-pub fn register(zealot: &Table, lua: &Lua, tz: Tz) -> mlua::Result<()> {
+/// `now` is when the triggering edit was made for an event rule (so an edit
+/// synced days later still dates itself correctly), and the clock otherwise.
+pub fn register(zealot: &Table, lua: &Lua, tz: Tz, now: DateTime<Utc>) -> mlua::Result<()> {
+    let today = local_date_at(now, tz);
     zealot.set("timezone", tz.name())?;
-    zealot.set("date", local_today(tz).format(DATE_FORMAT).to_string())?;
-    zealot.set("local_now", Utc::now().with_timezone(&tz).to_rfc3339())?;
+    zealot.set("date", today.format(DATE_FORMAT).to_string())?;
+    zealot.set("local_now", now.with_timezone(&tz).to_rfc3339())?;
 
     zealot.set(
         "local_date",
@@ -95,7 +98,7 @@ pub fn register(zealot: &Table, lua: &Lua, tz: Tz) -> mlua::Result<()> {
         lua.create_function(move |_, date: Option<String>| {
             let date = match date {
                 Some(text) => parse_date(&text)?,
-                None => local_today(tz),
+                None => today,
             };
             Ok(week_start(date).format(DATE_FORMAT).to_string())
         })?,

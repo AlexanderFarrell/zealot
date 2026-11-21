@@ -7,7 +7,7 @@ use zealot_domain::{
     time_block::{CreateTimeBlockDto, TimeBlock, TimeBlockCore, UpdateTimeBlockDto},
 };
 
-use crate::repos::{common::RepoError, time_block::TimeBlockRepo};
+use crate::repos::{common::RepoError, revision::SyncTable, time_block::TimeBlockRepo};
 
 use super::item::ItemService;
 
@@ -66,7 +66,12 @@ impl TimeBlockService {
         dto: &CreateTimeBlockDto,
         account: &Account,
     ) -> Result<TimeBlock, TimeBlockServiceError> {
-        let core = self.repo.create(dto, account)?;
+        let cs = self.item_service.change_sets();
+        let core = cs.run(account, || {
+            let core = self.repo.create(dto, account)?;
+            cs.created(SyncTable::TimeBlock, core.block_id)?;
+            Ok::<_, TimeBlockServiceError>(core)
+        })?;
         let item_id = core.item_id;
         let ids = vec![item_id];
         let items = self
@@ -91,7 +96,13 @@ impl TimeBlockService {
         dto: &UpdateTimeBlockDto,
         account: &Account,
     ) -> Result<(), TimeBlockServiceError> {
-        self.repo.update(dto, account)?;
+        let cs = self.item_service.change_sets();
+        cs.run(account, || {
+            if let Ok(block_id) = Id::try_from(dto.block_id) {
+                cs.touch(SyncTable::TimeBlock, &[block_id])?;
+            }
+            self.repo.update(dto, account).map_err(TimeBlockServiceError::from)
+        })?;
         tracing::info!(account_id = ?account.account_id, block_id = ?dto.block_id, "time block updated");
         Ok(())
     }
@@ -101,7 +112,11 @@ impl TimeBlockService {
         block_id: Id,
         account: &Account,
     ) -> Result<(), TimeBlockServiceError> {
-        self.repo.delete(block_id, account)?;
+        let cs = self.item_service.change_sets();
+        cs.run(account, || {
+            cs.touch(SyncTable::TimeBlock, &[block_id])?;
+            self.repo.delete(block_id, account).map_err(TimeBlockServiceError::from)
+        })?;
         tracing::info!(account_id = ?account.account_id, ?block_id, "time block deleted");
         Ok(())
     }

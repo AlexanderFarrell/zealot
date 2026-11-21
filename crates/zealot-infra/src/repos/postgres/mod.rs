@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use sqlx::PgPool;
+use crate::db::PgDb;
 use zealot_app::repos::ZealotRepos;
 
 use crate::repos::postgres::{
@@ -29,13 +29,16 @@ pub mod item_type_postgres;
 pub mod item_view_postgres;
 pub mod meta_postgres;
 pub mod repeat_postgres;
+pub mod revision_postgres;
 pub mod rule_postgres;
 pub mod scope_postgres;
 pub mod session_postgres;
 pub mod statistic_postgres;
+pub mod sync_postgres;
 pub mod time_block_postgres;
 
-pub fn get_postgres_repos(db: PgPool) -> ZealotRepos {
+pub fn get_postgres_repos(db: sqlx::PgPool) -> ZealotRepos {
+    let db = PgDb::new(db);
     ZealotRepos {
         account: Arc::new(AccountPostgresRepo::new(db.clone())),
         attribute: Arc::new(AttributePostgresRepo::new(db.clone())),
@@ -49,9 +52,11 @@ pub fn get_postgres_repos(db: PgPool) -> ZealotRepos {
         item_view: Arc::new(ItemViewPostgresRepo::new(db.clone())),
         meta: Arc::new(MetaPostgresRepo::new(db.clone())),
         repeat: Arc::new(RepeatPostgresRepo::new(db.clone())),
+        revision: Arc::new(revision_postgres::RevisionPostgresRepo::new(db.clone())),
         rule: Arc::new(RulePostgresRepo::new(db.clone())),
         scope: Arc::new(ScopePostgresRepo::new(db.clone())),
         session: Arc::new(SessionPostgresRepo::new(db.clone())),
+        sync: Arc::new(sync_postgres::SyncPostgresRepo::new(db.clone())),
         statistic: Arc::new(StatisticPostgresRepo::new(db.clone())),
         time_block: Arc::new(TimeBlockPostgresRepo::new(db.clone())),
     }

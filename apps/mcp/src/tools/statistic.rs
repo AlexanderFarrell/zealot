@@ -201,7 +201,7 @@ impl ZealotServer {
         Ok(output::json_result(&entry))
     }
 
-    #[rmcp::tool(description = "Delete a Statistic Entry permanently.")]
+    #[rmcp::tool(description = "Delete a Statistic Entry. The delete is soft: `item_history` on its Statistic and `restore_revision` bring it back.")]
     pub async fn delete_statistic_entry(
         &self,
         Parameters(p): Parameters<DeleteStatisticEntryParams>,

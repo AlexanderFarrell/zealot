@@ -46,7 +46,7 @@ Use browse-then-read.
 - `edit_item(item, old, new, replace_all?, expected_version?)` replaces exact text on the server
 - `append_to_item(item, text, expected_version?)` appends on the server
 - `replace_section(item, heading, content, expected_version?)` rewrites one heading's section body on the server
-- `delete_item(item)`
+- `delete_item(item)` is a soft delete: the item and its comments, blocks and entries are hidden, not removed, and its history can bring it back.
 - `update_item_attributes(item, set?, remove?, rename?)` where `set` is a `{key: value}` object, `remove` a list of keys, and `rename` a list of `{from, to}`. Pass at least one non-empty; `attributes` is not a parameter of this tool. The reply lists what changed: `{item_id, status, set, renamed, removed}`.
 - `set_status(items, status, comment?)` sets Status on up to 50 items and adds the same comment to each in one call. `comment` is required for `Hold`, `Blocked`, and `Rejected`. Items are independent: the reply lists `{item_id, title, status, comment_id?}` or `{item, error}` per item, with `updated` and `failed` counts.
 - `assign_item_type(item, type_name)` / `unassign_item_type(item, type_name)`
@@ -227,6 +227,16 @@ code block
 
 When creating content, build one complete markdown string. To change existing content, prefer `edit_item` or `replace_section` over rewriting the body, and do not rewrite a whole body unless the user asked for it.
 
+
+## History, Restore And Rollback
+
+Every change to an item, comment, time block, statistic or repeat entry, type, attribute kind, or rule is kept as a revision with who made it and when. Restores and rollbacks add new revisions by whoever ran them; nothing in history is rewritten.
+
+- `item_history(item, limit?)` lists an item's saves newest first, each with `when`, `user`, `rule_id`, and its field changes (`title`, `content`, `attr:<key>`, `types`, `created`, `deleted`) as before/after values; long values are cut. Changes to the item's comments, blocks and entries carry `table` and `row_id`. A deleted item is found by ID.
+- `restore_revision(revision_id, mode)`: `version` puts the whole row back as it was right after that save (restoring a deleted item too); `field` puts only that field back as it was before that save. Replies `{revision_id, fields}` with the fields written.
+- `rollback_preview(user, since)` shows what undoing everything `user` changed since `since` (`YYYY-MM-DD HH:MM`, `YYYY-MM-DD`, `HH:MM` local, or RFC 3339) would do, in scopes you can edit. Nothing changes. Rows are `restored`, `partial` (fields someone else changed later stay, under `kept`), or `skipped`. `restored: ["created"]` means a row the user created is deleted; `["deleted"]` means a row they deleted comes back.
+- `rollback_apply(user, since)` runs it as one change by you. Always preview, show the result, and get explicit authority first.
+- `sync_conflicts(limit?)` lists edits that didn't land, newest first: `lost` (a later edit of the same field won when devices synced) or `rejected` (the hub refused it, e.g. a viewer's edit). Each has the value that didn't land (`value`), what the field holds now (`now`), who, which device and when. Nothing is lost: to use a lost value, write it back into the item.
 
 ## Reversible item archiving
 

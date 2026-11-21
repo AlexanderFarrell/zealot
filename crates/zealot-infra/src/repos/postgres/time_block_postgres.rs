@@ -1,5 +1,5 @@
 use chrono::NaiveDate;
-use sqlx::PgPool;
+use crate::db::PgDb;
 use zealot_app::repos::{common::RepoError, time_block::TimeBlockRepo};
 use zealot_domain::{
     account::Account,
@@ -9,12 +9,12 @@ use zealot_domain::{
 
 #[derive(Debug)]
 pub struct TimeBlockPostgresRepo {
-    pool: PgPool,
+    pool: PgDb,
 }
 
 impl TimeBlockPostgresRepo {
-    pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<PgDb>) -> Self {
+        Self { pool: pool.into() }
     }
 }
 
@@ -58,7 +58,7 @@ impl TimeBlockRepo for TimeBlockPostgresRepo {
                 let rows = sqlx::query_as::<_, TimeBlockRow>(
                     "SELECT block_id, item_id, date, start_min, end_min, note
                      FROM time_block
-                     WHERE account_id = $1 AND date = $2
+                     WHERE (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1) AND deleted IS NULL) AND EXISTS (SELECT 1 FROM item li WHERE li.item_id = time_block.item_id AND li.deleted IS NULL) AND date = $2
                      ORDER BY start_min",
                 )
                 .bind(account_id)
@@ -88,7 +88,7 @@ impl TimeBlockRepo for TimeBlockPostgresRepo {
                 let rows = sqlx::query_as::<_, TimeBlockRow>(
                     "SELECT block_id, item_id, date, start_min, end_min, note
                      FROM time_block
-                     WHERE account_id = $1 AND date BETWEEN $2 AND $3
+                     WHERE (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1) AND deleted IS NULL) AND EXISTS (SELECT 1 FROM item li WHERE li.item_id = time_block.item_id AND li.deleted IS NULL) AND date BETWEEN $2 AND $3
                      ORDER BY date, start_min",
                 )
                 .bind(account_id)
@@ -117,7 +117,7 @@ impl TimeBlockRepo for TimeBlockPostgresRepo {
                 let rows = sqlx::query_as::<_, TimeBlockRow>(
                     "SELECT block_id, item_id, date, start_min, end_min, note
                      FROM time_block
-                     WHERE item_id = $1 AND account_id = $2
+                     WHERE item_id = $1 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2) AND deleted IS NULL) AND EXISTS (SELECT 1 FROM item li WHERE li.item_id = time_block.item_id AND li.deleted IS NULL)
                      ORDER BY date, start_min",
                 )
                 .bind(item_id_val)
@@ -148,8 +148,8 @@ impl TimeBlockRepo for TimeBlockPostgresRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 let row = sqlx::query_as::<_, TimeBlockRow>(
-                    "INSERT INTO time_block (item_id, date, start_min, end_min, note, account_id)
-                     VALUES ($1, $2, $3, $4, $5, $6)
+                    "INSERT INTO time_block (item_id, date, start_min, end_min, note, account_id, scope_id)
+                     VALUES ($1, $2, $3, $4, $5, $6, (SELECT scope_id FROM item WHERE item_id = $1 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $6) AND deleted IS NULL)))
                      RETURNING block_id, item_id, date, start_min, end_min, note",
                 )
                 .bind(item_id)
@@ -193,7 +193,7 @@ impl TimeBlockRepo for TimeBlockPostgresRepo {
                          start_min = COALESCE($2, start_min),
                          end_min   = COALESCE($3, end_min),
                          note      = COALESCE($4, note)
-                     WHERE block_id = $5 AND account_id = $6",
+                     WHERE block_id = $5 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $6) AND deleted IS NULL) AND EXISTS (SELECT 1 FROM item li WHERE li.item_id = time_block.item_id AND li.deleted IS NULL)",
                 )
                 .bind(date)
                 .bind(start_min)
@@ -222,7 +222,7 @@ impl TimeBlockRepo for TimeBlockPostgresRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 sqlx::query(
-                    "DELETE FROM time_block WHERE block_id = $1 AND account_id = $2",
+                    "UPDATE time_block SET deleted = extract(epoch from now())::bigint WHERE block_id = $1 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2) AND deleted IS NULL) AND EXISTS (SELECT 1 FROM item li WHERE li.item_id = time_block.item_id AND li.deleted IS NULL)",
                 )
                 .bind(block_id_val)
                 .bind(account_id)

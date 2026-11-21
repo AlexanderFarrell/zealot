@@ -1,7 +1,10 @@
 export interface ApiKeyDto {
     api_key_id: number;
+    /** The device name; `device` in newer servers. */
     label: string;
+    device?: string;
     created_at: string;
+    last_used_at?: string | null;
 }
 
 export class ApiKey {
@@ -20,6 +23,7 @@ export interface CreateApiKeyResponseDto {
     key: string;
     api_key_id: number;
     label: string;
+    device?: string;
     created_at: string;
 }
 

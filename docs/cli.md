@@ -172,6 +172,31 @@ zealot media put diagram.png screenshots
 zealot media get screenshots/diagram.png -o /tmp/d.png
 ```
 
+### Agents and devices
+
+```bash
+zealot agent add codex                    # an agent user, editor of your notebook
+zealot device issue laptop --user codex   # a key for codex on the laptop (shown once)
+zealot device ls                          # every key: user, device, last used
+zealot device revoke 41                   # stops working at once
+zealot history 1234                       # shows who, and on which device
+```
+
+A key is one user on one device. Issuing again for the same user and device replaces the old
+key. Settings → Devices does the same in the app.
+
+### Sync and conflicts
+
+```bash
+zealot sync          # on a replica: push pending changes to the hub, then pull
+zealot conflicts     # edits that lost to a later edit, or the hub rejected
+```
+
+Point the CLI at the local daemon (`ZEALOT_URL=http://127.0.0.1:8457` and a local token as `ZEALOT_API_KEY`) to sync
+the laptop's replica. The daemon also syncs by itself every few seconds. A local user with no
+hub key has their changes held, not lost. Settings → Conflicts shows the same list, with a Sync
+now button on a replica. Setting up the daemon is in `docs/local-mode.md`.
+
 ---
 
 ### Statistics
@@ -252,4 +277,5 @@ documented inline. Top-level commands:
 
 `login` `logout` `status` · `item` `view` `add` `search` `filter` ·
 `day` `week` `month` `year` · `habit` `block` `comment` `journal` ·
-`type` `attr` `rule` `media` · `api` `tui` `completions`
+`type` `attr` `rule` `media` · `history` `restore` `rollback` · `sync` `conflicts` · `agent` `device` ·
+`api` `tui` `completions`

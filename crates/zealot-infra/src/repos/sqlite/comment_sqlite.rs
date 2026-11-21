@@ -1,5 +1,5 @@
 use chrono::NaiveDateTime;
-use sqlx::SqlitePool;
+use crate::db::SqliteDb;
 use zealot_app::repos::{comment::CommentRepo, common::RepoError};
 use zealot_domain::{
     comment::{AddCommentDto, CommentCore, UpdateCommentDto},
@@ -8,12 +8,12 @@ use zealot_domain::{
 
 #[derive(Debug)]
 pub struct CommentSqliteRepo {
-    pool: SqlitePool,
+    pool: SqliteDb,
 }
 
 impl CommentSqliteRepo {
-    pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<SqliteDb>) -> Self {
+        Self { pool: pool.into() }
     }
 }
 
@@ -73,7 +73,7 @@ impl CommentRepo for CommentSqliteRepo {
                     "SELECT c.comment_id, c.item_id, c.time, c.content
                      FROM comment c
                      JOIN item i ON i.item_id = c.item_id
-                     WHERE i.account_id = ?
+                     WHERE (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND i.deleted IS NULL) AND c.deleted IS NULL
                        AND c.time >= ? AND c.time < ?
                      ORDER BY c.time ASC",
                 )
@@ -100,7 +100,7 @@ impl CommentRepo for CommentSqliteRepo {
                     "SELECT c.comment_id, c.item_id, c.time, c.content
                      FROM comment c
                      JOIN item i ON i.item_id = c.item_id
-                     WHERE c.item_id = ? AND i.account_id = ?
+                     WHERE c.item_id = ? AND (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND i.deleted IS NULL) AND c.deleted IS NULL
                      ORDER BY c.time ASC",
                 )
                 .bind(item_id_val)
@@ -129,7 +129,7 @@ impl CommentRepo for CommentSqliteRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 // Verify the item belongs to this account before inserting.
                 let exists: Option<i64> = sqlx::query_scalar(
-                    "SELECT item_id FROM item WHERE item_id = ? AND account_id = ?",
+                    "SELECT item_id FROM item WHERE item_id = ? AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL)",
                 )
                 .bind(item_id_val)
                 .bind(account_id_val)
@@ -142,8 +142,8 @@ impl CommentRepo for CommentSqliteRepo {
                 }
 
                 let row = sqlx::query_as::<_, CommentRow>(
-                    "INSERT INTO comment (item_id, time, content)
-                     VALUES (?, ?, ?)
+                    "INSERT INTO comment (comment_id, item_id, time, content)
+                     VALUES ((SELECT next_id FROM id_counter WHERE end_id IS NULL OR next_id < end_id), ?, ?, ?)
                      RETURNING comment_id, item_id, time, content",
                 )
                 .bind(item_id_val)
@@ -176,8 +176,8 @@ impl CommentRepo for CommentSqliteRepo {
                      SET time = COALESCE(?, time),
                          content = COALESCE(?, content),
                          last_updated = strftime('%s', 'now')
-                     WHERE comment_id = ?
-                       AND item_id IN (SELECT item_id FROM item WHERE account_id = ?)",
+                     WHERE comment_id = ? AND deleted IS NULL
+                       AND item_id IN (SELECT item_id FROM item WHERE (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL))",
                 )
                 .bind(new_timestamp)
                 .bind(new_content)
@@ -191,7 +191,7 @@ impl CommentRepo for CommentSqliteRepo {
                     "SELECT c.comment_id, c.item_id, c.time, c.content
                      FROM comment c
                      JOIN item i ON i.item_id = c.item_id
-                     WHERE c.comment_id = ? AND i.account_id = ?",
+                     WHERE c.comment_id = ? AND (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND i.deleted IS NULL) AND c.deleted IS NULL",
                 )
                 .bind(comment_id_val)
                 .bind(account_id_val)
@@ -212,9 +212,9 @@ impl CommentRepo for CommentSqliteRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 sqlx::query(
-                    "DELETE FROM comment
-                     WHERE comment_id = ?
-                       AND item_id IN (SELECT item_id FROM item WHERE account_id = ?)",
+                    "UPDATE comment SET deleted = strftime('%s', 'now')
+                     WHERE comment_id = ? AND deleted IS NULL
+                       AND item_id IN (SELECT item_id FROM item WHERE (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL))",
                 )
                 .bind(comment_id_val)
                 .bind(account_id_val)

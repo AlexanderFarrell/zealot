@@ -30,6 +30,9 @@ pub struct CreateSessionDto {
 pub struct Actor {
     pub account: Option<Account>,
     pub source: AuthSource,
+    /// The device the request came from: the key's device for an API key,
+    /// none for a browser session.
+    pub device: Option<String>,
 }
 
 impl Actor {

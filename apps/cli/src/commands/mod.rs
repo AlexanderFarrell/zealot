@@ -1,5 +1,8 @@
 pub mod auth;
 pub mod comment;
+pub mod device;
+pub mod history;
+pub mod sync;
 pub mod item;
 pub mod media;
 pub mod meta;
@@ -79,6 +82,15 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Statistic(cmd) => statistic::run(&ctx, cmd).await,
         Command::Views(cmd) => saved_view::run(&ctx, cmd).await,
         Command::Media(cmd) => media::run(&ctx, cmd).await,
+        Command::Agent(cmd) => device::agent(&ctx, cmd).await,
+        Command::Device(cmd) => device::run(&ctx, cmd).await,
+        Command::History { item, limit } => history::show(&ctx, &item, limit).await,
+        Command::Restore { revision, field } => history::restore(&ctx, revision, field).await,
+        Command::Rollback { user, since, apply } => {
+            history::rollback(&ctx, &user, &since, apply).await
+        }
+        Command::Sync => sync::run(&ctx).await,
+        Command::Conflicts { limit } => sync::conflicts(&ctx, limit).await,
 
         Command::Api { method, path, body } => api(&ctx, &method, &path, body.as_deref()).await,
     }

@@ -24,6 +24,7 @@ use zealot_domain::{
 };
 
 use crate::{
+    change_set::ChangeSets,
     clock,
     ports::events::{EventPort, ZealotEvent},
     repos::{
@@ -35,6 +36,7 @@ use crate::{
         item_heading::ItemHeadingRepo,
         item_link::ItemLinkRepo,
         item_type::ItemTypeRepo,
+        revision::SyncTable,
     },
 };
 
@@ -48,6 +50,7 @@ pub struct ItemService {
     item_type_repo: Arc<dyn ItemTypeRepo>,
     attribute_repo: Arc<dyn AttributeRepo>,
     event_port: Arc<dyn EventPort>,
+    change_sets: Arc<ChangeSets>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -124,7 +127,24 @@ impl ItemService {
             item_type_repo: item_type_repo.clone(),
             attribute_repo: attribute_repo.clone(),
             event_port: event_port.clone(),
+            change_sets: Arc::new(ChangeSets::disabled()),
         }
+    }
+
+    /// Record every write as a change set with revisions.
+    pub fn with_change_sets(mut self, change_sets: &Arc<ChangeSets>) -> Self {
+        self.change_sets = Arc::clone(change_sets);
+        self
+    }
+
+    pub fn change_sets(&self) -> &Arc<ChangeSets> {
+        &self.change_sets
+    }
+
+    /// Emit an event as if this service had made the write: the hub uses it
+    /// for pushed change sets, so event rules fire on them (Design §6).
+    pub fn emit(&self, event: ZealotEvent) {
+        self.event_port.emit(event);
     }
 
     // --- Queries ---
@@ -681,7 +701,7 @@ impl ItemService {
     }
 
     /// Toggle an item's archive flag, optionally with all account-owned descendants.
-    pub fn set_archived(
+    fn set_archived_inner(
         &self,
         root: &Id,
         archived: bool,
@@ -699,7 +719,7 @@ impl ItemService {
 
     // --- Mutations ---
 
-    pub fn add_item(
+    fn add_item_inner(
         &self,
         dto: &AddItemDto,
         account: &Account,
@@ -736,6 +756,7 @@ impl ItemService {
             .map_err(ItemServiceError::Repo)?
         {
             Some(item) => {
+                self.change_sets.created(SyncTable::Item, item.item_id)?;
                 if !attributes.is_empty() {
                     self.item_attribute_value_repo
                         .replace_item_attributes(&item.item_id, &attributes, account)
@@ -764,6 +785,7 @@ impl ItemService {
                     tracing::info!(account_id = ?account.account_id, item_id = ?created.item_id, title = %created.title, "item created");
                     self.event_port.emit(ZealotEvent::ItemCreated {
                         account_id: account.account_id,
+                        edited_at: crate::change_set::edited_at_ms(),
                         item: created.clone(),
                     });
                 }
@@ -773,7 +795,7 @@ impl ItemService {
         }
     }
 
-    pub fn update_item(
+    fn update_item_inner(
         &self,
         item_id: &Id,
         dto: &UpdateItemDto,
@@ -885,6 +907,7 @@ impl ItemService {
                     tracing::info!(account_id = ?account.account_id, item_id = ?updated.item_id, "item updated");
                     self.event_port.emit(ZealotEvent::ItemUpdated {
                         account_id: account.account_id,
+                        edited_at: crate::change_set::edited_at_ms(),
                         item: updated.clone(),
                     });
                 }
@@ -899,7 +922,7 @@ impl ItemService {
     /// and written with a compare-and-swap, so nothing between the read and
     /// the write is lost; `expected_version` additionally refuses the edit if
     /// the body changed since the caller read it.
-    pub fn edit_content(
+    fn edit_content_inner(
         &self,
         item_id: &Id,
         dto: &ContentEditDto,
@@ -929,6 +952,7 @@ impl ItemService {
                 tracing::info!(account_id = ?account.account_id, ?item_id, ?changed_lines, "item content edited");
                 self.event_port.emit(ZealotEvent::ItemUpdated {
                     account_id: account.account_id,
+                    edited_at: crate::change_set::edited_at_ms(),
                     item: updated,
                 });
             }
@@ -943,19 +967,20 @@ impl ItemService {
         })
     }
 
-    pub fn delete_item(&self, item_id: &Id, account: &Account) -> Result<(), ItemServiceError> {
+    fn delete_item_inner(&self, item_id: &Id, account: &Account) -> Result<(), ItemServiceError> {
         self.item_repo
             .delete_item(item_id, account)
             .map_err(ItemServiceError::Repo)?;
         tracing::info!(account_id = ?account.account_id, ?item_id, "item deleted");
         self.event_port.emit(ZealotEvent::ItemDeleted {
             account_id: account.account_id,
+            edited_at: crate::change_set::edited_at_ms(),
             item_id: *item_id,
         });
         Ok(())
     }
 
-    pub fn set_attributes(
+    fn set_attributes_inner(
         &self,
         item_id: &Id,
         raw: &HashMap<String, Value>,
@@ -992,6 +1017,7 @@ impl ItemService {
             for key in raw.keys() {
                 self.event_port.emit(ZealotEvent::AttributeSet {
                     account_id: account.account_id,
+                    edited_at: crate::change_set::edited_at_ms(),
                     item: item.clone(),
                     attribute_key: key.clone(),
                     old_value: previous_attributes.get(key).cloned(),
@@ -1002,7 +1028,7 @@ impl ItemService {
         Ok(())
     }
 
-    pub fn rename_attribute(
+    fn rename_attribute_inner(
         &self,
         item_id: &Id,
         old_key: &str,
@@ -1043,7 +1069,7 @@ impl ItemService {
         Ok(())
     }
 
-    pub fn delete_attribute(
+    fn delete_attribute_inner(
         &self,
         item_id: &Id,
         key: &str,
@@ -1086,6 +1112,7 @@ impl ItemService {
         if let Ok(Some(item)) = self.get_item_by_id(item_id, account) {
             self.event_port.emit(ZealotEvent::AttributeSet {
                 account_id: account.account_id,
+                edited_at: crate::change_set::edited_at_ms(),
                 item,
                 attribute_key: key.to_string(),
                 old_value,
@@ -1095,7 +1122,7 @@ impl ItemService {
         Ok(())
     }
 
-    pub fn assign_type(
+    fn assign_type_inner(
         &self,
         type_name: &str,
         item_id: &Id,
@@ -1119,6 +1146,7 @@ impl ItemService {
         if let Ok(Some(item)) = self.get_item_by_id(item_id, account) {
             self.event_port.emit(ZealotEvent::TypeAssigned {
                 account_id: account.account_id,
+                edited_at: crate::change_set::edited_at_ms(),
                 item,
                 type_name: type_name.to_string(),
             });
@@ -1126,7 +1154,7 @@ impl ItemService {
         Ok(())
     }
 
-    pub fn unassign_type(
+    fn unassign_type_inner(
         &self,
         type_name: &str,
         item_id: &Id,
@@ -1139,10 +1167,51 @@ impl ItemService {
         if let Ok(Some(item)) = self.get_item_by_id(item_id, account) {
             self.event_port.emit(ZealotEvent::TypeUnassigned {
                 account_id: account.account_id,
+                edited_at: crate::change_set::edited_at_ms(),
                 item,
                 type_name: type_name.to_string(),
             });
         }
+        Ok(())
+    }
+
+    /// Rebuild what the item's fields drive (wiki, heading and external link
+    /// indexes from the body, item links from item-typed attributes) after a
+    /// restore wrote the fields back directly, then tell listeners the item
+    /// changed. A deleted item has nothing to rebuild.
+    pub fn resync_after_restore(
+        &self,
+        item_id: &Id,
+        account: &Account,
+    ) -> Result<(), ItemServiceError> {
+        let Some(item) = self.get_item_by_id(item_id, account)? else {
+            return Ok(());
+        };
+        self.sync_wiki_links_from_content(item_id, &item.content, account)?;
+        self.sync_headings(item_id, &item.content)?;
+        self.sync_external_links(item_id, &item.content)?;
+        self.sync_item_links_from_attributes(item_id, &item.attributes, account)?;
+        let kinds = self
+            .attribute_repo
+            .get_attribute_kinds_for_user(&account.account_id)
+            .map_err(ItemServiceError::Repo)?;
+        for (key, kind) in &kinds {
+            let item_typed = matches!(
+                &kind.base_type,
+                AttributeBaseType::Scalar(AttributeBaseScalarType::Item)
+                    | AttributeBaseType::List(AttributeBaseScalarType::Item)
+            );
+            if item_typed && !item.attributes.contains_key(key.as_str()) {
+                self.item_link_repo
+                    .replace_links_by_relationship(item_id, &key.to_lowercase(), &[], account)
+                    .map_err(ItemServiceError::Repo)?;
+            }
+        }
+        self.event_port.emit(ZealotEvent::ItemUpdated {
+            account_id: account.account_id,
+            edited_at: crate::change_set::edited_at_ms(),
+            item,
+        });
         Ok(())
     }
 
@@ -2004,5 +2073,152 @@ mod tests {
             |_: &String| true,
         );
         assert!(result.is_err());
+    }
+}
+
+/// Every write runs as one change set: the rows it changes are noted first,
+/// and their revisions are written in the same transaction (Z-E17-002).
+impl ItemService {
+    fn touch_items(&self, ids: &[Id]) -> Result<(), ItemServiceError> {
+        Ok(self.change_sets.touch(SyncTable::Item, ids)?)
+    }
+
+    pub fn set_archived(
+        &self,
+        root: &Id,
+        archived: bool,
+        subtree: bool,
+        account: &Account,
+    ) -> Result<Vec<Id>, ItemServiceError> {
+        self.change_sets.run(account, || {
+            let mut targets = vec![*root];
+            if subtree {
+                targets.extend(self.descendant_ids(root, account)?);
+            }
+            self.touch_items(&targets)?;
+            self.set_archived_inner(root, archived, subtree, account)
+        })
+    }
+
+    /// Every item under `root` through Parent links, archived ones included.
+    fn descendant_ids(&self, root: &Id, account: &Account) -> Result<Vec<Id>, ItemServiceError> {
+        let query = ItemQuery {
+            types: Vec::new(),
+            include_archived: true,
+            all_types: false,
+            under: Some(*root),
+            filters: Vec::new(),
+            any_of: Vec::new(),
+            linked_from: None,
+            sort: None,
+            limit: i64::MAX,
+            offset: 0,
+        };
+        Ok(self
+            .item_attribute_value_repo
+            .query_item_ids(&query, &account.account_id)?
+            .0)
+    }
+
+    pub fn add_item(
+        &self,
+        dto: &AddItemDto,
+        account: &Account,
+    ) -> Result<Option<Item>, ItemServiceError> {
+        self.change_sets.run(account, || self.add_item_inner(dto, account))
+    }
+
+    pub fn update_item(
+        &self,
+        item_id: &Id,
+        dto: &UpdateItemDto,
+        account: &Account,
+    ) -> Result<Option<Item>, ItemServiceError> {
+        self.change_sets.run(account, || {
+            self.touch_items(&[*item_id])?;
+            self.update_item_inner(item_id, dto, account)
+        })
+    }
+
+    pub fn edit_content(
+        &self,
+        item_id: &Id,
+        dto: &ContentEditDto,
+        account: &Account,
+    ) -> Result<ContentWriteDto, ItemServiceError> {
+        self.change_sets.run(account, || {
+            self.touch_items(&[*item_id])?;
+            self.edit_content_inner(item_id, dto, account)
+        })
+    }
+
+    /// Soft delete: the item gets its `deleted` marker, and its fields,
+    /// comments, blocks and statistics are hidden through it, not removed.
+    pub fn delete_item(&self, item_id: &Id, account: &Account) -> Result<(), ItemServiceError> {
+        self.change_sets.run(account, || {
+            self.touch_items(&[*item_id])?;
+            self.delete_item_inner(item_id, account)
+        })
+    }
+
+    pub fn set_attributes(
+        &self,
+        item_id: &Id,
+        raw: &HashMap<String, Value>,
+        account: &Account,
+    ) -> Result<(), ItemServiceError> {
+        self.change_sets.run(account, || {
+            self.touch_items(&[*item_id])?;
+            self.set_attributes_inner(item_id, raw, account)
+        })
+    }
+
+    pub fn rename_attribute(
+        &self,
+        item_id: &Id,
+        old_key: &str,
+        new_key: &str,
+        account: &Account,
+    ) -> Result<(), ItemServiceError> {
+        self.change_sets.run(account, || {
+            self.touch_items(&[*item_id])?;
+            self.rename_attribute_inner(item_id, old_key, new_key, account)
+        })
+    }
+
+    pub fn delete_attribute(
+        &self,
+        item_id: &Id,
+        key: &str,
+        account: &Account,
+    ) -> Result<(), ItemServiceError> {
+        self.change_sets.run(account, || {
+            self.touch_items(&[*item_id])?;
+            self.delete_attribute_inner(item_id, key, account)
+        })
+    }
+
+    pub fn assign_type(
+        &self,
+        type_name: &str,
+        item_id: &Id,
+        account: &Account,
+    ) -> Result<(), ItemServiceError> {
+        self.change_sets.run(account, || {
+            self.touch_items(&[*item_id])?;
+            self.assign_type_inner(type_name, item_id, account)
+        })
+    }
+
+    pub fn unassign_type(
+        &self,
+        type_name: &str,
+        item_id: &Id,
+        account: &Account,
+    ) -> Result<(), ItemServiceError> {
+        self.change_sets.run(account, || {
+            self.touch_items(&[*item_id])?;
+            self.unassign_type_inner(type_name, item_id, account)
+        })
     }
 }

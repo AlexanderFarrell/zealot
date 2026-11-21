@@ -837,7 +837,9 @@ impl ZealotServer {
         self.edit_content(&p.item, edit, p.expected_version).await
     }
 
-    #[rmcp::tool(description = "Delete an item. This is permanent and cannot be undone.")]
+    #[rmcp::tool(
+        description = "Delete an item. The delete is soft: the item and its comments, blocks and entries are hidden, not removed, and `item_history` plus `restore_revision` (mode `version`) bring it back."
+    )]
     pub async fn delete_item(
         &self,
         Parameters(p): Parameters<ItemOnlyParams>,

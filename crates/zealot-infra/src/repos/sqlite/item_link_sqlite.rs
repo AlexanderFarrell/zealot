@@ -1,18 +1,18 @@
 use crate::repos::ID_CHUNK;
 use std::collections::{HashMap, HashSet};
 
-use sqlx::SqlitePool;
+use crate::db::SqliteDb;
 use zealot_app::repos::{common::RepoError, item_link::ItemLinkRepo};
 use zealot_domain::{account::Account, common::id::Id, item::ItemLink};
 
 #[derive(Debug)]
 pub struct ItemLinkSqliteRepo {
-    pool: SqlitePool,
+    pool: SqliteDb,
 }
 
 impl ItemLinkSqliteRepo {
-    pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<SqliteDb>) -> Self {
+        Self { pool: pool.into() }
     }
 }
 
@@ -52,9 +52,9 @@ impl ItemLinkRepo for ItemLinkSqliteRepo {
                      FROM item_item_link l
                      WHERE l.first_item_id IN ({})
                        AND EXISTS (SELECT 1 FROM item src
-                                   WHERE src.item_id = l.first_item_id AND src.account_id = ?)
+                                   WHERE src.item_id = l.first_item_id AND (src.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND src.deleted IS NULL))
                        AND EXISTS (SELECT 1 FROM item target
-                                   WHERE target.item_id = l.second_item_id AND target.account_id = ?)
+                                   WHERE target.item_id = l.second_item_id AND (target.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND target.deleted IS NULL))
                      ORDER BY l.first_item_id, l.second_item_id",
                     placeholders
                 );
@@ -110,7 +110,7 @@ impl ItemLinkRepo for ItemLinkSqliteRepo {
                      FROM item_item_link l
                      JOIN item src ON src.item_id = l.first_item_id
                      JOIN item target ON target.item_id = l.second_item_id
-                     WHERE target.item_id = ? AND target.account_id = ? AND src.account_id = ? AND l.relationship = ?
+                     WHERE target.item_id = ? AND (target.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND target.deleted IS NULL) AND (src.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND src.deleted IS NULL) AND l.relationship = ?
                      ORDER BY l.first_item_id",
                 )
                 .bind(target_item_id_val)
@@ -144,7 +144,7 @@ impl ItemLinkRepo for ItemLinkSqliteRepo {
                      FROM item_item_link l
                      JOIN item src ON src.item_id = l.first_item_id
                      JOIN item target ON target.item_id = l.second_item_id
-                     WHERE l.first_item_id = ? AND src.account_id = ? AND target.account_id = ?
+                     WHERE l.first_item_id = ? AND (src.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND src.deleted IS NULL) AND (target.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND target.deleted IS NULL)
                        AND l.relationship != 'parent'
                      ORDER BY l.second_item_id",
                 )
@@ -160,7 +160,7 @@ impl ItemLinkRepo for ItemLinkSqliteRepo {
                      FROM item_item_link l
                      JOIN item src ON src.item_id = l.first_item_id
                      JOIN item target ON target.item_id = l.second_item_id
-                     WHERE l.second_item_id = ? AND src.account_id = ? AND target.account_id = ?
+                     WHERE l.second_item_id = ? AND (src.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND src.deleted IS NULL) AND (target.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND target.deleted IS NULL)
                        AND l.relationship != 'parent'
                      ORDER BY l.first_item_id",
                 )
@@ -213,7 +213,7 @@ impl ItemLinkRepo for ItemLinkSqliteRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 let exists: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM item WHERE item_id = ? AND account_id = ?)",
+                    "SELECT EXISTS(SELECT 1 FROM item WHERE item_id = ? AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL))",
                 )
                 .bind(item_id_val)
                 .bind(account_id_val)
@@ -230,7 +230,7 @@ impl ItemLinkRepo for ItemLinkSqliteRepo {
                     let placeholders = target_ids.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
                     let sql = format!(
                         "SELECT COUNT(DISTINCT item_id) FROM item
-                         WHERE account_id = ? AND item_id IN ({})",
+                         WHERE (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND deleted IS NULL) AND item_id IN ({})",
                         placeholders
                     );
                     let mut query = sqlx::query_scalar::<_, i64>(&sql).bind(account_id_val);
@@ -385,7 +385,7 @@ impl ItemLinkRepo for ItemLinkSqliteRepo {
                     let rows = sqlx::query_scalar::<_, i64>(
                         "SELECT r.item_id FROM item_wikilink_ref r
                          JOIN item i ON i.item_id = r.item_id
-                         WHERE r.target_title = ? AND i.account_id = ?",
+                         WHERE r.target_title = ? AND (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?) AND i.deleted IS NULL)",
                     )
                     .bind(title)
                     .bind(account_id_val)

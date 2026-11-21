@@ -85,6 +85,13 @@ pub trait ItemTypeRepo: Debug + Send + Sync {
     ) -> Result<HashMap<Id, Vec<ItemTypeRef>>, RepoError>;
     fn get_item_ids_for_type_name(&self, name: &str, account_id: &Id)
     -> Result<Vec<Id>, RepoError>;
+    /// The deleted type `add_item_type` would revive for this name, and the
+    /// items still linked to it.
+    fn find_deleted_item_type(
+        &self,
+        name: &str,
+        account_id: &Id,
+    ) -> Result<Option<(Id, Vec<Id>)>, RepoError>;
     fn add_item_type(
         &self,
         dto: &AddItemTypeDto,

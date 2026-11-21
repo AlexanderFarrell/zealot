@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
 use zealot_app::{
-    ports::events::{ZealotEvent, with_rule_depth_guard_async},
+    ports::events::{ZealotEvent, with_current_rule, with_rule_depth_guard_async},
     ports::rule_runner::{RuleContext, RuleRunResult, RuleRunnerPort},
     repos::ZealotRepos,
     services::ZealotServices,
@@ -66,21 +66,36 @@ impl LuaRuleRunner {
         context: &RuleContext,
         output_buf: Arc<Mutex<Vec<String>>>,
     ) -> mlua::Result<()> {
-        use crate::bindings::setup_zealot_globals;
+        use crate::bindings::setup_zealot_globals_as;
         use crate::sandbox::{execute_script, new_sandbox};
 
+        // Rules write as their scope's rules user (Design §6).
+        let writer = match self.repos.account.rules_user(&rule.scope_id) {
+            Ok(rules_user) => rules_user,
+            Err(e) => {
+                tracing::warn!(rule_id = ?rule.rule_id, %e, "rules user lookup failed");
+                rule.account_id
+            }
+        };
         let lua = new_sandbox()?;
-        setup_zealot_globals(
+        setup_zealot_globals_as(
             &lua,
             context,
             self.services.clone(),
+            writer,
             rule.account_id,
             output_buf,
         )?;
-        execute_script(lua, rule.script.clone()).await
+        // Writes the script makes are recorded as this rule's.
+        with_current_rule(rule.rule_id, execute_script(lua, rule.script.clone())).await
     }
 
     async fn run_event_rules_inner(&self, event: ZealotEvent) -> Vec<RuleRunResult> {
+        // A replica never fires event rules: its edits fire them once they
+        // reach the hub (Spec R18, S9).
+        if !self.services.sync.runs_rules() {
+            return vec![];
+        }
         let account_id = *event.account_id();
         let trigger_kind = event.trigger_kind();
 

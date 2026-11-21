@@ -3,7 +3,7 @@ import * as commands from './ui/commands';
 import * as hotkeys from './ui/hotkeys';
 import { Events, ItemEvents } from './logic/events';
 import { InitCSRFEndpoint, withCsrf, SetApiKey, get_json, get_blob, get_req, post_json,
-    post_req, patch_json, patch_req, put_req, post_req_form_data, delete_req, BasicAPI } from './api/api_helper';
+    post_req, post_keepalive, patch_json, patch_req, put_req, post_req_form_data, delete_req, BasicAPI } from './api/api_helper';
 import { BaseAPIElement, BaseElementEmpty, BaseElement } from './ui/base_element';
 import { Popups } from './ui/popups';
 import * as graphs from './ui/graphs';
@@ -42,6 +42,7 @@ export {
     get_req,
     post_json,
     post_req,
+    post_keepalive,
     patch_json,
     patch_req,
     put_req,
@@ -109,6 +110,8 @@ export {
 export type { DropZone } from './ui/drag_drop'
 export type { ContextAction } from './ui/context_menu'
 
+export { registerSettingsSection, getSettingsSections } from './ui/settings_sections';
+export type { SettingsExtension } from './ui/settings_sections';
 export type { Navigator, SettingsSection, PlannerView, TimeBlockView, AppLocation, LocationListener, TabHistoryController } from './ui/navigator'
 export type { ToolHost, ToolShowOptions, ToolView } from './ui/tool_host'
 export type { RightSidebarHost, SideViewMeta } from './ui/right_sidebar_host'

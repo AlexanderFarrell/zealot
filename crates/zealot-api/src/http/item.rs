@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use zealot_app::{
     app::AppState,
+    repos::revision::SyncTable,
     services::item::{ItemServiceError, SearchResult},
 };
 use zealot_domain::{
@@ -57,6 +58,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/rebuild-links", post(rebuild_links))
         .route("/{item_id}", patch(update_item).delete(delete_item))
         .route("/{item_id}/archive", post(set_archived))
+        .route("/{item_id}/close-session", post(close_session))
         .route("/{item_id}/content", post(edit_content))
         .route("/{item_id}/attr", patch(set_attributes))
         .route("/{item_id}/attr/rename", patch(rename_attribute))
@@ -875,6 +877,23 @@ struct ArchiveBody {
     archived: bool,
     #[serde(default)]
     subtree: bool,
+}
+
+/// The editor closed this item (switched away, tab closed, page hidden): the
+/// next save starts a new revision instead of folding into the open one.
+async fn close_session(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    Path(item_id): Path<i64>,
+) -> Result<Json<Value>, HttpError> {
+    let account = require_account(&actor)?;
+    let item_id = parse_item_id(item_id)?;
+    let closed = state
+        .services
+        .change_sets
+        .close_sessions(&account, Some((SyncTable::Item, item_id)))
+        .map_err(|e| item_service_err(ItemServiceError::Repo(e)))?;
+    Ok(Json(serde_json::json!({ "item_id": i64::from(item_id), "closed": closed })))
 }
 
 /// Archive/unarchive is one atomic, account-bounded attribute mutation.

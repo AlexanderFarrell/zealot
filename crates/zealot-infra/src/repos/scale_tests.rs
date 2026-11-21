@@ -312,7 +312,7 @@ async fn incremental_renames_match_a_full_rebuild_on_postgres() {
     svc.rebuild_wiki_links_for_account(&account()).unwrap();
 
     let links = || async {
-        sqlx::query_as::<_, (i32, i32)>(
+        sqlx::query_as::<_, (i64, i64)>(
             "SELECT first_item_id, second_item_id FROM item_item_link
              WHERE relationship = 'wikilink' ORDER BY 1, 2",
         )
@@ -321,7 +321,7 @@ async fn incremental_renames_match_a_full_rebuild_on_postgres() {
         .unwrap()
     };
     let refs = || async {
-        sqlx::query_as::<_, (i32, String)>(
+        sqlx::query_as::<_, (i64, String)>(
             "SELECT item_id, target_title FROM item_wikilink_ref ORDER BY 1, 2",
         )
         .fetch_all(&pool)

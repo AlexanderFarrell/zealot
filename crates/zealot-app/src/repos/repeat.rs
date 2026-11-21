@@ -3,6 +3,7 @@ use std::fmt::Debug;
 use chrono::NaiveDate;
 use zealot_domain::{
     account::Account,
+    common::id::Id,
     repeat::{RepeatEntryCore, UpdateRepeatEntryDto},
 };
 
@@ -26,5 +27,19 @@ pub trait RepeatRepo: Debug + Send + Sync {
 
     // For the item with a repeat type, set what occurred
     // on that day (complete, skip, etc.).
-    fn set_status(&self, dto: &UpdateRepeatEntryDto, account: &Account) -> Result<(), RepoError>;
+    // A "Not Complete" status marks the day's entry deleted. Returns the
+    // entry written, if any; the same row is reused for the same day.
+    fn set_status(
+        &self,
+        dto: &UpdateRepeatEntryDto,
+        account: &Account,
+    ) -> Result<Option<Id>, RepoError>;
+
+    // The entry for this item and day: the live one, else the newest deleted one.
+    fn find_entry_id(
+        &self,
+        item_id: i64,
+        date: &str,
+        account: &Account,
+    ) -> Result<Option<Id>, RepoError>;
 }

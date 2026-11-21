@@ -1,15 +1,15 @@
-use sqlx::SqlitePool;
+use crate::db::SqliteDb;
 use zealot_app::repos::{common::RepoError, item_heading::ItemHeadingRepo};
 use zealot_domain::{common::id::Id, item::ItemHeading};
 
 #[derive(Debug)]
 pub struct ItemHeadingSqliteRepo {
-    pool: SqlitePool,
+    pool: SqliteDb,
 }
 
 impl ItemHeadingSqliteRepo {
-    pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<SqliteDb>) -> Self {
+        Self { pool: pool.into() }
     }
 }
 

@@ -135,7 +135,7 @@ async fn weekly_scorecard_example_runs() {
         "#,
     )
     .await;
-    sqlx::query("INSERT INTO item_type (name, description, account_id) VALUES ('Ticket', 't', 1)")
+    sqlx::query("INSERT INTO item_type (type_id, name, description, account_id) VALUES ((SELECT next_id FROM id_counter WHERE end_id IS NULL OR next_id < end_id), 'Ticket', 't', 1)")
         .execute(&h.pool)
         .await
         .unwrap();
@@ -170,13 +170,13 @@ async fn weekly_scorecard_example_runs() {
         "#,
     )
     .await;
-    sqlx::query("INSERT INTO time_block (item_id, date, start_min, end_min, note, account_id) SELECT item_id, ?, 600, 750, 'receipt', 1 FROM item WHERE title = 'Craft sprint'")
+    sqlx::query("INSERT INTO time_block (block_id, item_id, date, start_min, end_min, note, account_id) SELECT (SELECT next_id FROM id_counter WHERE end_id IS NULL OR next_id < end_id), item_id, ?, 600, 750, 'receipt', 1 FROM item WHERE title = 'Craft sprint'")
         .bind(fmt(monday)).execute(&h.pool).await.unwrap();
     sqlx::query("INSERT INTO item_item_type_link (item_id, type_id) SELECT i.item_id, t.type_id FROM item i, item_type t WHERE i.title = 'Run' AND t.name = 'Repeat'")
         .execute(&h.pool).await.unwrap();
     sqlx::query("INSERT INTO attribute (item_id, key, value_text) SELECT item_id, 'Schedule', '1111111' FROM item WHERE title = 'Run'")
         .execute(&h.pool).await.unwrap();
-    sqlx::query("INSERT INTO repeat_entry (item_id, date, status, comment) SELECT item_id, ?, 'Complete', '' FROM item WHERE title = 'Run'")
+    sqlx::query("INSERT INTO repeat_entry (repeat_id, item_id, date, status, comment) SELECT (SELECT next_id FROM id_counter WHERE end_id IS NULL OR next_id < end_id), item_id, ?, 'Complete', '' FROM item WHERE title = 'Run'")
         .bind(fmt(monday)).execute(&h.pool).await.unwrap();
 
     let script = include_str!("../../../docs/examples/weekly-scorecard.lua");

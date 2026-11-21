@@ -1,4 +1,4 @@
-import { delete_req, get_json, patch_req, post_json, post_req } from "@websoil/engine";
+import { delete_req, get_json, patch_req, post_json, post_keepalive, post_req } from "@websoil/engine";
 import { Item } from "@zealot/domain/src/item";
 import type { AddItemDto, ItemDto, UpdateItemDto } from "@zealot/domain/src/item";
 import { BaseAPI } from "./common";
@@ -136,6 +136,16 @@ export class ItemAPI extends BaseAPI {
     /** Archive state is reversible; the subtree action changes only this flag. */
     async SetArchived(item_id: number, archived: boolean, subtree = false): Promise<{ item_ids: number[]; archived: boolean }> {
         return await post_json(`${this.baseUrl}/item/${item_id}/archive`, { archived, subtree }) as { item_ids: number[]; archived: boolean };
+    }
+
+    /**
+     * The editor is done with this item: the next save starts a new revision
+     * in its history instead of updating the open one. Best effort; the
+     * server also ends a session after 5 idle minutes or when another item
+     * is edited.
+     */
+    CloseSession(item_id: number): void {
+        post_keepalive(`${this.baseUrl}/item/${item_id}/close-session`);
     }
 
     async Delete(item_id: number) {

@@ -379,7 +379,7 @@ async fn compare_and_swap_on_postgres() {
 /// Zealot(10) > Epic(11) > Ticket(12), Ticket(13); Spindle(14) is another
 /// project. Every body mentions Z190 except 13.
 const GREP_SEED: &[&str] = &[
-    "INSERT INTO item_type (name, description, account_id) VALUES ('Ticket', 't', 1)",
+    "INSERT INTO item_type (type_id, name, description, account_id) VALUES (9001, 'Ticket', 't', 1)",
     "INSERT INTO item (item_id, title, content, account_id) VALUES
         (10, 'Zealot', 'Root mentions Z190', 1),
         (11, 'Epic', 'intro

@@ -1,10 +1,13 @@
-import { BaseElementEmpty, getNavigator, type SettingsSection } from '@websoil/engine';
+import { BaseElementEmpty, getNavigator, getSettingsSections, type SettingsSection } from '@websoil/engine';
 import { AttrKindSettingsScreen } from './attr_kind_settings_screen';
 import { TypeSettingsScreen } from './type_settings_screen';
 import { PlannerSettingsScreen } from './planner_settings_screen';
 import { WikiSettingsScreen } from './wiki_settings_screen';
 import { DataSettingsScreen } from './data_settings_screen';
 import { UserSettingsScreen } from './user_settings_screen';
+import { HistorySettingsScreen } from './history_settings_screen';
+import { DevicesSettingsScreen } from './devices_settings_screen';
+import { ConflictsSettingsScreen } from './conflicts_settings_screen';
 
 export class SettingsScreen extends BaseElementEmpty {
     private section: SettingsSection = 'attributes';
@@ -29,6 +32,10 @@ export class SettingsScreen extends BaseElementEmpty {
             { key: 'planner', label: 'Planner' },
             { key: 'wiki', label: 'Wiki' },
             { key: 'data', label: 'Data' },
+            { key: 'history', label: 'History' },
+            { key: 'conflicts', label: 'Conflicts' },
+            { key: 'devices', label: 'Devices' },
+            ...getSettingsSections().map(({ key, label }) => ({ key, label })),
             { key: 'user', label: 'User' },
         ];
 
@@ -46,7 +53,10 @@ export class SettingsScreen extends BaseElementEmpty {
 
         const body = document.createElement('div');
         body.className = 'settings-screen-body';
-        if (this.section === 'attributes') {
+        const extension = getSettingsSections().find((e) => e.key === this.section);
+        if (extension) {
+            body.appendChild(extension.create());
+        } else if (this.section === 'attributes') {
             body.appendChild(new AttrKindSettingsScreen());
         } else if (this.section === 'types') {
             body.appendChild(new TypeSettingsScreen());
@@ -56,6 +66,12 @@ export class SettingsScreen extends BaseElementEmpty {
             body.appendChild(new WikiSettingsScreen());
         } else if (this.section === 'data') {
             body.appendChild(new DataSettingsScreen());
+        } else if (this.section === 'history') {
+            body.appendChild(new HistorySettingsScreen());
+        } else if (this.section === 'conflicts') {
+            body.appendChild(new ConflictsSettingsScreen());
+        } else if (this.section === 'devices') {
+            body.appendChild(new DevicesSettingsScreen());
         } else if (this.section === 'user') {
             body.appendChild(new UserSettingsScreen());
         }
@@ -72,7 +88,10 @@ export class SettingsScreen extends BaseElementEmpty {
     }
 
     private isSettingsSection(section: string): section is SettingsSection {
-        return ['attributes', 'types', 'planner', 'wiki', 'data', 'user'].includes(section);
+        return (
+            ['attributes', 'types', 'planner', 'wiki', 'data', 'history', 'conflicts', 'devices', 'user'].includes(section) ||
+            getSettingsSections().some((e) => e.key === section)
+        );
     }
 }
 

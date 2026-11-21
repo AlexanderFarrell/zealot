@@ -162,6 +162,56 @@ pub enum Command {
     #[command(subcommand)]
     Views(ViewCmd),
 
+    /// An item's history, newest change first (its comments, blocks and entries too)
+    #[command(visible_alias = "hist")]
+    History {
+        /// Item id or title (a deleted item by id)
+        item: ItemRef,
+        /// Most recent changes to show
+        #[arg(long, short = 'n', default_value_t = 20)]
+        limit: usize,
+    },
+
+    /// Restore from a revision in `zealot history`: the whole row as it was
+    /// right after that change, or with --field only that field as it was before
+    Restore {
+        /// Revision id (the `r…` numbers in `zealot history`)
+        revision: i64,
+        /// Put back only this revision's field
+        #[arg(long)]
+        field: bool,
+    },
+
+    /// Undo everything a user changed since a time. Previews unless --apply
+    Rollback {
+        /// Username, e.g. codex
+        user: String,
+        /// YYYY-MM-DD HH:MM, YYYY-MM-DD, HH:MM (today), or RFC 3339
+        #[arg(long)]
+        since: String,
+        /// Run the rollback instead of only previewing it
+        #[arg(long)]
+        apply: bool,
+    },
+
+    /// On a replica: push pending changes to the hub, then pull its changes
+    Sync,
+
+    /// Edits that lost to a later edit or were rejected by the hub, newest first
+    Conflicts {
+        /// Most recent to show
+        #[arg(long, short = 'n', default_value_t = 50)]
+        limit: usize,
+    },
+
+    /// Agent users (codex, claude…): each writes as itself with its own keys
+    #[command(subcommand)]
+    Agent(AgentCmd),
+
+    /// Keys, one per user per device: list, issue, revoke
+    #[command(subcommand, visible_alias = "devices")]
+    Device(DeviceCmd),
+
     /// Media files
     #[command(subcommand)]
     Media(MediaCmd),
@@ -221,6 +271,32 @@ pub struct NewArgs {
     /// Open $EDITOR for the content
     #[arg(long, short = 'e')]
     pub edit: bool,
+}
+
+#[derive(Subcommand)]
+pub enum AgentCmd {
+    /// Agent users in scopes you own
+    Ls,
+    /// Add an agent user, an editor of your notebook. Give it a key with
+    /// `zealot device issue <device> --user <name>`
+    Add { name: String },
+}
+
+#[derive(Subcommand)]
+pub enum DeviceCmd {
+    /// Every key: yours and those of users in scopes you own, with last use
+    Ls,
+    /// Issue a key for a named device, for you or (with --user) an agent.
+    /// The key that user had on that device stops working. Prints the key once
+    Issue {
+        /// Device name, e.g. "laptop"
+        device: String,
+        /// Agent username; you when omitted
+        #[arg(long)]
+        user: Option<String>,
+    },
+    /// Revoke a key by id (from `zealot device ls`); it stops working at once
+    Revoke { id: i64 },
 }
 
 #[derive(Subcommand)]

@@ -1,5 +1,5 @@
 use chrono::{DateTime, NaiveDateTime, Utc};
-use sqlx::PgPool;
+use crate::db::PgDb;
 use zealot_app::repos::{common::RepoError, rule::RuleRepo};
 use zealot_domain::{
     common::id::Id,
@@ -8,12 +8,12 @@ use zealot_domain::{
 
 #[derive(Debug)]
 pub struct RulePostgresRepo {
-    pool: PgPool,
+    pool: PgDb,
 }
 
 impl RulePostgresRepo {
-    pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<PgDb>) -> Self {
+        Self { pool: pool.into() }
     }
 }
 
@@ -21,6 +21,7 @@ impl RulePostgresRepo {
 struct RuleRow {
     rule_id: i64,
     account_id: i64,
+    scope_id: i64,
     name: String,
     description: String,
     trigger_kind: String,
@@ -45,6 +46,8 @@ fn row_to_rule(row: RuleRow) -> Result<Rule, RepoError> {
     Ok(Rule {
         rule_id,
         account_id,
+        scope_id: Id::try_from(row.scope_id)
+            .map_err(|e| RepoError::DatabaseError { err: e.to_string() })?,
         name: row.name,
         description: row.description,
         trigger,
@@ -57,7 +60,7 @@ fn row_to_rule(row: RuleRow) -> Result<Rule, RepoError> {
     })
 }
 
-const SELECT_COLS: &str = "rule_id, account_id, name, description, trigger_kind, trigger_config, script, enabled, created_at, last_run_at, last_error, last_output";
+const SELECT_COLS: &str = "rule_id, account_id, scope_id, name, description, trigger_kind, trigger_config, script, enabled, created_at, last_run_at, last_error, last_output";
 
 impl RuleRepo for RulePostgresRepo {
     fn get_all_rules(&self, account_id: &Id) -> Result<Vec<Rule>, RepoError> {
@@ -66,7 +69,7 @@ impl RuleRepo for RulePostgresRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 let rows = sqlx::query_as::<_, RuleRow>(&format!(
-                    "SELECT {SELECT_COLS} FROM rule WHERE account_id = $1 ORDER BY rule_id ASC"
+                    "SELECT {SELECT_COLS} FROM rule WHERE (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1) AND deleted IS NULL) ORDER BY rule_id ASC"
                 ))
                 .bind(account_id_val)
                 .fetch_all(&pool)
@@ -84,7 +87,7 @@ impl RuleRepo for RulePostgresRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 let row = sqlx::query_as::<_, RuleRow>(&format!(
-                    "SELECT {SELECT_COLS} FROM rule WHERE rule_id = $1 AND account_id = $2"
+                    "SELECT {SELECT_COLS} FROM rule WHERE rule_id = $1 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2) AND deleted IS NULL)"
                 ))
                 .bind(rule_id_val)
                 .bind(account_id_val)
@@ -102,7 +105,7 @@ impl RuleRepo for RulePostgresRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 let rows = sqlx::query_as::<_, RuleRow>(&format!(
                     "SELECT {SELECT_COLS} FROM rule
-                     WHERE enabled = true
+                     WHERE enabled = true AND deleted IS NULL
                        AND trigger_kind IN ('cron', 'interval')
                      ORDER BY rule_id ASC"
                 ))
@@ -133,7 +136,7 @@ impl RuleRepo for RulePostgresRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 let rows = sqlx::query_as::<_, RuleRow>(&format!(
                     "SELECT {SELECT_COLS} FROM rule
-                     WHERE enabled = true AND trigger_kind = $1 AND account_id = $2
+                     WHERE enabled = true AND trigger_kind = $1 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2) AND deleted IS NULL)
                      ORDER BY rule_id ASC"
                 ))
                 .bind(&trigger_kind)
@@ -160,8 +163,8 @@ impl RuleRepo for RulePostgresRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 let row = sqlx::query_as::<_, RuleRow>(&format!(
-                    "INSERT INTO rule (account_id, name, description, trigger_kind, trigger_config, script, enabled, created_at)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                    "INSERT INTO rule (account_id, name, description, trigger_kind, trigger_config, script, enabled, created_at, scope_id)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT scope_id FROM scope_member WHERE account_id = $1 AND role IN ('owner', 'editor') ORDER BY role = 'owner' DESC, scope_id LIMIT 1))
                      RETURNING {SELECT_COLS}"
                 ))
                 .bind(account_id_val)
@@ -210,7 +213,7 @@ impl RuleRepo for RulePostgresRepo {
                          trigger_config = COALESCE($4, trigger_config),
                          script         = COALESCE($5, script),
                          enabled        = COALESCE($6, enabled)
-                     WHERE rule_id = $7 AND account_id = $8",
+                     WHERE rule_id = $7 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $8) AND deleted IS NULL)",
                 )
                 .bind(new_name)
                 .bind(new_description)
@@ -225,7 +228,7 @@ impl RuleRepo for RulePostgresRepo {
                 .map_err(RepoError::from)?;
 
                 let row = sqlx::query_as::<_, RuleRow>(&format!(
-                    "SELECT {SELECT_COLS} FROM rule WHERE rule_id = $1 AND account_id = $2"
+                    "SELECT {SELECT_COLS} FROM rule WHERE rule_id = $1 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2) AND deleted IS NULL)"
                 ))
                 .bind(rule_id_val)
                 .bind(account_id_val)
@@ -243,7 +246,7 @@ impl RuleRepo for RulePostgresRepo {
         let pool = self.pool.clone();
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
-                sqlx::query("DELETE FROM rule WHERE rule_id = $1 AND account_id = $2")
+                sqlx::query("UPDATE rule SET deleted = extract(epoch from now())::bigint WHERE rule_id = $1 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2) AND deleted IS NULL)")
                     .bind(rule_id_val)
                     .bind(account_id_val)
                     .execute(&pool)

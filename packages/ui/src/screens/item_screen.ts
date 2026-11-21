@@ -3,6 +3,7 @@ import { AppSettings, BaseElementEmpty, Popups, commands, getNavigator, AppPaths
 import { ItemAPI } from '@zealot/api/src/item';
 import type { Item } from '@zealot/domain/src/item';
 import { ConfirmDialog } from '../common/confirm_dialog';
+import { HistoryModal } from '../common/history_modal';
 import { LoadingSpinner } from '../common/loading_spinner';
 import { icons } from '@zealot/content';
 import { AttributeEditor } from '../views/attribute_editor';
@@ -74,6 +75,7 @@ const ITEM_CONTEXT_COMMANDS = [
     'Item: Copy Link',
     'Item: Open in New Tab',
     'Item: Toggle Content',
+    'Item: History',
     'Item: Delete',
     'Item: Copy as Markdown',
     'Item: Download PDF',
@@ -94,6 +96,10 @@ export class ItemScreen extends BaseElementEmpty {
     private _contentEditor: ZealotScriptEditor | null = null;
     private _titleEditor: HTMLElement | null = null;
     private _saveStatus: HTMLElement | null = null;
+    private readonly _onPageHide = (): void => this.closeEditingSession();
+    private readonly _onVisibility = (): void => {
+        if (document.visibilityState === 'hidden') this.closeEditingSession();
+    };
 
     setTitleListener(fn: (title: string) => void): void {
         this._titleListener = fn;
@@ -118,7 +124,32 @@ export class ItemScreen extends BaseElementEmpty {
         void this.fetchAndRender(() => itemApi.GetById(id));
     }
 
+    /**
+     * End this item's editing session on the server once pending saves land,
+     * so the next edit starts a new revision. Called when the editor switches
+     * item, closes, or the page is hidden or unloaded.
+     */
+    private closeEditingSession(): void {
+        const item = this.item;
+        if (item == null) return;
+        const queue = this._saveQueue;
+        if (queue?.dirty) {
+            void queue.flush().finally(() => itemApi.CloseSession(item.ItemID));
+        } else {
+            itemApi.CloseSession(item.ItemID);
+        }
+    }
+
+    connectedCallback(): void {
+        super.connectedCallback();
+        window.addEventListener('pagehide', this._onPageHide);
+        document.addEventListener('visibilitychange', this._onVisibility);
+    }
+
     disconnectedCallback(): void {
+        this.closeEditingSession();
+        window.removeEventListener('pagehide', this._onPageHide);
+        document.removeEventListener('visibilitychange', this._onVisibility);
         this._unsubscribeSettings?.();
         this._unsubscribeSettings = null;
         this._unregisterPendingWork?.();
@@ -131,6 +162,7 @@ export class ItemScreen extends BaseElementEmpty {
     }
 
     private async fetchAndRender(fetch: () => Promise<Item>): Promise<void> {
+        this.closeEditingSession();
         unregisterContextMenu(this);
         this._sidebarEl = null;
         this._relatedCount = null;
@@ -269,12 +301,13 @@ export class ItemScreen extends BaseElementEmpty {
                     this.pasteTemplate(item, templateContent);
                 });
             }},
+            { label: 'History', onClick: () => this.openHistory(item) },
             { separator: true },
             { label: item.Archived ? 'Unarchive Item' : 'Archive Item', onClick: () => { void this.changeArchive(item, false); } },
             { label: item.Archived ? 'Unarchive Subtree' : 'Archive Subtree', onClick: () => { void this.changeArchive(item, true); } },
             { label: 'Delete Item', danger: true, onClick: () => {
                 void (async () => {
-                    const confirmed = await ConfirmDialog.show('Are you sure you want to delete this item?');
+                    const confirmed = await ConfirmDialog.show('Delete this item? It is hidden, not erased: Settings → History can bring it back.');
                     if (!confirmed) return;
                     await itemApi.Delete(item.ItemID);
                     Popups.add(`Removed ${item.Title}`);
@@ -375,9 +408,10 @@ export class ItemScreen extends BaseElementEmpty {
             const section = this.querySelector('.item-content') as HTMLElement | null;
             if (section) section.style.display = content_visible ? 'block' : 'none';
         });
+        commands.runner.register('Item: History', [], () => this.openHistory(item));
         commands.runner.register('Item: Delete', [], () => {
             void (async () => {
-                const confirmed = await ConfirmDialog.show('Are you sure you want to delete this item?');
+                const confirmed = await ConfirmDialog.show('Delete this item? It is hidden, not erased: Settings → History can bring it back.');
                 if (!confirmed) return;
                 await itemApi.Delete(item.ItemID);
                 Popups.add(`Removed ${item.Title}`);
@@ -397,6 +431,13 @@ export class ItemScreen extends BaseElementEmpty {
             PasteTemplateModal.show((templateContent) => {
                 this.pasteTemplate(item, templateContent);
             });
+        });
+    }
+
+    /** The item's history; a restore reloads the item. */
+    private openHistory(item: Item): void {
+        HistoryModal.show(item.ItemID, item.Title, () => {
+            void this.fetchAndRender(() => itemApi.GetById(item.ItemID));
         });
     }
 
@@ -455,9 +496,11 @@ export class ItemScreen extends BaseElementEmpty {
             row.appendChild(button);
         }
 
+        row.appendChild(makeBtn(icons.history, 'History', () => this.openHistory(item), true));
+
         row.appendChild(makeBtn(icons.delete, 'Delete Item', () => {
             void (async () => {
-                const confirmed = await ConfirmDialog.show('Are you sure you want to delete this item?');
+                const confirmed = await ConfirmDialog.show('Delete this item? It is hidden, not erased: Settings → History can bring it back.');
                 if (!confirmed) return;
                 await itemApi.Delete(item.ItemID);
                 Popups.add(`Removed ${item.Title}`);

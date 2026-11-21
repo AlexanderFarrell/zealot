@@ -71,7 +71,9 @@ The desktop app must display this path to the user and provide an "Open data fol
 
 - The SQLite database (`zealot.db`) and media directory are owned and managed exclusively by the local Zealot server process.
 - The desktop app must not read or write these files directly. All access goes through the HTTP API (same as remote mode).
-- The desktop app may launch, stop, and monitor the local server process (see Z131), but treats the server as the data authority.
+- The desktop app launches, stops, and monitors the local server process (Z131, built in Z-E17-007), but treats the server as the data authority. It runs `zealot-server local` as a child process on `127.0.0.1` (port 8457, or a free one when taken), finds the binary through `ZEALOT_SERVER_BIN`, beside the app's executable (the bundled sidecar), or on `PATH`, logs to `logs/server.log` in the data folder, and stops it when the app quits. Remote mode never starts it.
+- First run sets the data folder up as "Just this computer" (`zealot-server local init`: a local user and their notebook, the scope they own) or "A copy of my hub" (`zealot-server replica init`). The local token the app uses is kept in the OS keychain. Zealot Dev uses its own `zealot-dev` folder.
+- Settings → Local server shows the status (stopped, starting, running, not answering, error with the log's last lines), the address, data folder and log, with Start/Stop/Restart, Open data folder, Back up now and Show log, and on a replica the last sync with the hub. Full commands: [local-mode.md](local-mode.md).
 
 ### Backup and export
 
@@ -84,10 +86,9 @@ The desktop app must display this path to the user and provide an "Open data fol
 - Drafts may be stored in `sessionStorage` or a temp file managed by the local server. They must be purged after a successful save.
 - There is no security concern about draft content living on the local machine (the full database is already local).
 
-### Future sync
+### Sync
 
-- The local server is the authoritative store on this device until Epic 8 scope-based sync is implemented.
-- Do not implement any mutation queue, conflict resolution, or replication logic in Epic 5. If you are tempted to, it belongs in Epic 8.
+- Sync is Sync v2 (Z-E17): the local server is a replica of a hub and syncs by itself; see [local-mode.md](local-mode.md). The desktop app itself holds no sync logic.
 
 ---
 

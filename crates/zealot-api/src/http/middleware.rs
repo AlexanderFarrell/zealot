@@ -50,9 +50,16 @@ pub async fn csrf_middleware(
     Ok(next.run(req).await)
 }
 
+/// Gives each request a slot for its device, so the change sets it opens
+/// record the device of the key it came with (Spec R20a).
+pub async fn request_device_scope(req: Request<Body>, next: Next) -> Response {
+    zealot_app::change_set::with_request_device(next.run(req)).await
+}
+
 pub async fn auth_middleware<B>(State(state): State<AppState>, mut req: Request<B>) -> Request<B> {
     let headers = req.headers().clone();
     let actor = resolve_actor(&state, headers).await;
+    zealot_app::change_set::set_request_device(actor.device.clone());
     req.extensions_mut().insert(actor);
     req
 }

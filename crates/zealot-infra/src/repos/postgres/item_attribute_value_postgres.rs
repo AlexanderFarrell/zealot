@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use chrono::NaiveDate;
 use serde_json::Value;
-use sqlx::PgPool;
+use crate::db::PgDb;
 use zealot_app::repos::{
     common::RepoError,
     item_attribute_value::{ItemAttributeValueRepo, ItemQuery},
@@ -19,36 +19,36 @@ use zealot_domain::{
 
 #[derive(Debug)]
 pub struct ItemAttributeValuePostgresRepo {
-    pool: PgPool,
+    pool: PgDb,
 }
 
 impl ItemAttributeValuePostgresRepo {
-    pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<PgDb>) -> Self {
+        Self { pool: pool.into() }
     }
 }
 
 #[derive(sqlx::FromRow, Clone)]
 struct AttrScalarRow {
-    item_id: i32,
+    item_id: i64,
     key: String,
     value_text: Option<String>,
     value_num: Option<f64>,
     value_int: Option<i32>,
     value_date: Option<chrono::DateTime<chrono::Utc>>,
-    value_item_id: Option<i32>,
+    value_item_id: Option<i64>,
 }
 
 #[derive(sqlx::FromRow, Clone)]
 struct AttrListRow {
-    item_id: i32,
+    item_id: i64,
     key: String,
     ordinal: i32,
     value_text: Option<String>,
     value_num: Option<f64>,
     value_int: Option<i32>,
     value_date: Option<chrono::DateTime<chrono::Utc>>,
-    value_item_id: Option<i32>,
+    value_item_id: Option<i64>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -93,7 +93,7 @@ fn decode_scalar_from_cols(
     value_num: Option<f64>,
     value_int: Option<i32>,
     value_date: Option<chrono::DateTime<chrono::Utc>>,
-    value_item_id: Option<i32>,
+    value_item_id: Option<i64>,
     kind_base_type: Option<&AttributeBaseScalarType>,
 ) -> Option<AttributeScalar> {
     if let Some(bt) = kind_base_type {
@@ -174,7 +174,7 @@ pub(super) fn scalar_to_cols(
     Option<f64>,
     Option<i32>,
     Option<chrono::DateTime<chrono::Utc>>,
-    Option<i32>,
+    Option<i64>,
 ) {
     match scalar {
         AttributeScalar::Text(s) => (Some(s.clone()), None, None, None, None),
@@ -192,17 +192,17 @@ pub(super) fn scalar_to_cols(
             let dt = d.and_hms_opt(0, 0, 0).map(|ndt| ndt.and_utc());
             (None, None, None, dt, None)
         }
-        AttributeScalar::Item(id) => (None, None, None, None, Some(i64::from(*id) as i32)),
+        AttributeScalar::Item(id) => (None, None, None, None, Some(i64::from(*id))),
     }
 }
 
 async fn get_kind_scalar_map(
     account_id: i64,
-    pool: &PgPool,
+    pool: &PgDb,
 ) -> Result<HashMap<String, AttributeBaseScalarType>, RepoError> {
     let rows = sqlx::query_as::<_, AttrKindRow>(
         "SELECT key, base_type, config FROM attribute_kind
-         WHERE account_id = $1 OR is_system = true",
+         WHERE (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1) AND deleted IS NULL) OR is_system = true",
     )
     .bind(account_id)
     .fetch_all(pool)
@@ -222,7 +222,7 @@ async fn get_kind_scalar_map(
 async fn write_attributes(
     item_id: i64,
     attributes: &HashMap<String, Attribute>,
-    pool: &PgPool,
+    pool: &PgDb,
 ) -> Result<(), RepoError> {
     for (key, attr) in attributes {
         match attr {
@@ -618,7 +618,7 @@ fn placeholder(values: &mut Vec<SqlValue>, value: SqlValue) -> String {
     format!("${}", values.len() + 1)
 }
 
-/// WHERE clause (after `i.account_id = $1`) and ORDER BY, with all bind values in placeholder
+/// WHERE clause (after `(i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1) AND i.deleted IS NULL)`) and ORDER BY, with all bind values in placeholder
 /// order: `where_len` of them belong to the WHERE clause, the rest to the ORDER BY.
 struct QuerySql {
     where_sql: String,
@@ -641,7 +641,7 @@ fn build_query_sql(
         let type_exists = |placeholders: &str| {
             format!(
                 "EXISTS (SELECT 1 FROM item_item_type_link l JOIN item_type t ON t.type_id = l.type_id
-                 WHERE l.item_id = i.item_id AND t.name IN ({placeholders}))"
+                 WHERE l.item_id = i.item_id AND t.deleted IS NULL AND t.name IN ({placeholders}))"
             )
         };
         if query.all_types {
@@ -779,11 +779,11 @@ impl ItemAttributeValueRepo for ItemAttributeValuePostgresRepo {
             let mut tx = self.pool.begin().await.map_err(RepoError::from)?;
             // UNION terminates cycles and deduplicates descendants with multiple parents.
             let ids: Vec<i64> = sqlx::query_scalar("WITH RECURSIVE d(id) AS (
-                SELECT item_id FROM item WHERE item_id = $1 AND account_id = $2
+                SELECT item_id FROM item WHERE item_id = $1 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2) AND deleted IS NULL)
                 UNION
                 SELECT l.first_item_id FROM item_item_link l JOIN d ON l.second_item_id = d.id
                 JOIN item child ON child.item_id = l.first_item_id
-                WHERE l.relationship = 'parent' AND child.account_id = $2 AND $3
+                WHERE l.relationship = 'parent' AND (child.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2) AND child.deleted IS NULL) AND $3
             ) SELECT CAST(id AS BIGINT) FROM d ORDER BY id")
                 .bind(root).bind(account_id).bind(subtree).fetch_all(&mut *tx).await.map_err(RepoError::from)?;
             for id in &ids {
@@ -820,7 +820,7 @@ impl ItemAttributeValueRepo for ItemAttributeValuePostgresRepo {
                     "SELECT a.item_id, a.key, a.value_text, a.value_num, a.value_int, a.value_date, a.value_item_id
                      FROM attribute a
                      JOIN item i ON i.item_id = a.item_id
-                     WHERE i.account_id = $1 AND a.item_id = ANY($2)",
+                     WHERE (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1) AND i.deleted IS NULL) AND a.item_id = ANY($2)",
                 )
                 .bind(account_id_val)
                 .bind(&id_vals)
@@ -832,7 +832,7 @@ impl ItemAttributeValueRepo for ItemAttributeValuePostgresRepo {
                     "SELECT alv.item_id, alv.key, alv.ordinal, alv.value_text, alv.value_num, alv.value_int, alv.value_date, alv.value_item_id
                      FROM attribute_list_value alv
                      JOIN item i ON i.item_id = alv.item_id
-                     WHERE i.account_id = $1 AND alv.item_id = ANY($2)
+                     WHERE (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1) AND i.deleted IS NULL) AND alv.item_id = ANY($2)
                      ORDER BY alv.item_id, alv.key, alv.ordinal",
                 )
                 .bind(account_id_val)
@@ -906,7 +906,7 @@ impl ItemAttributeValueRepo for ItemAttributeValuePostgresRepo {
                 let built = build_query_sql(&query, &kind_map)?;
 
                 let count_sql = format!(
-                    "SELECT COUNT(*) FROM item i WHERE i.account_id = $1 AND {}",
+                    "SELECT COUNT(*) FROM item i WHERE (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1) AND i.deleted IS NULL) AND {}",
                     built.where_sql
                 );
                 let mut count_query = sqlx::query_scalar::<_, i64>(&count_sql).bind(account_id_val);
@@ -920,7 +920,7 @@ impl ItemAttributeValueRepo for ItemAttributeValuePostgresRepo {
 
                 let limit_param = 2 + built.values.len();
                 let page_sql = format!(
-                    "SELECT i.item_id::bigint FROM item i WHERE i.account_id = $1 AND {}
+                    "SELECT i.item_id::bigint FROM item i WHERE (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1) AND i.deleted IS NULL) AND {}
                      ORDER BY {} LIMIT ${} OFFSET ${}",
                     built.where_sql,
                     built.order_sql,
@@ -986,7 +986,7 @@ impl ItemAttributeValueRepo for ItemAttributeValuePostgresRepo {
 
                 let mut sql = format!(
                     "SELECT DISTINCT i.item_id FROM item i
-                     WHERE i.account_id = $1 AND {}
+                     WHERE (i.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $1) AND i.deleted IS NULL) AND {}
                      ORDER BY i.item_id",
                     where_parts.join(" AND ")
                 );
@@ -996,7 +996,7 @@ impl ItemAttributeValueRepo for ItemAttributeValuePostgresRepo {
                     sql.push_str(&format!(" LIMIT ${limit_param} OFFSET ${offset_param}"));
                 }
 
-                let mut query = sqlx::query_scalar::<_, i32>(&sql).bind(account_id_val);
+                let mut query = sqlx::query_scalar::<_, i64>(&sql).bind(account_id_val);
                 for value in &values {
                     query = match value {
                         SqlValue::Str(v) => query.bind(v.clone()),
@@ -1036,7 +1036,7 @@ impl ItemAttributeValueRepo for ItemAttributeValuePostgresRepo {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 let exists: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM item WHERE item_id = $1 AND account_id = $2)",
+                    "SELECT EXISTS(SELECT 1 FROM item WHERE item_id = $1 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2) AND deleted IS NULL))",
                 )
                 .bind(item_id_val)
                 .bind(account_id_val)
@@ -1073,7 +1073,7 @@ impl ItemAttributeValueRepo for ItemAttributeValuePostgresRepo {
                 sqlx::query(
                     "UPDATE attribute SET key = $1
                      WHERE key = $2 AND item_id = (
-                         SELECT item_id FROM item WHERE item_id = $3 AND account_id = $4
+                         SELECT item_id FROM item WHERE item_id = $3 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $4) AND deleted IS NULL)
                      )",
                 )
                 .bind(&new_key)
@@ -1087,7 +1087,7 @@ impl ItemAttributeValueRepo for ItemAttributeValuePostgresRepo {
                 sqlx::query(
                     "UPDATE attribute_list_value SET key = $1
                      WHERE key = $2 AND item_id = (
-                         SELECT item_id FROM item WHERE item_id = $3 AND account_id = $4
+                         SELECT item_id FROM item WHERE item_id = $3 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $4) AND deleted IS NULL)
                      )",
                 )
                 .bind(&new_key)
@@ -1118,7 +1118,7 @@ impl ItemAttributeValueRepo for ItemAttributeValuePostgresRepo {
             tokio::runtime::Handle::current().block_on(async move {
                 sqlx::query(
                     "DELETE FROM attribute
-                     WHERE item_id = (SELECT item_id FROM item WHERE item_id = $1 AND account_id = $2)
+                     WHERE item_id = (SELECT item_id FROM item WHERE item_id = $1 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2) AND deleted IS NULL))
                      AND key = $3",
                 )
                 .bind(item_id_val)
@@ -1130,7 +1130,7 @@ impl ItemAttributeValueRepo for ItemAttributeValuePostgresRepo {
 
                 sqlx::query(
                     "DELETE FROM attribute_list_value
-                     WHERE item_id = (SELECT item_id FROM item WHERE item_id = $1 AND account_id = $2)
+                     WHERE item_id = (SELECT item_id FROM item WHERE item_id = $1 AND (scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = $2) AND deleted IS NULL))
                      AND key = $3",
                 )
                 .bind(item_id_val)
