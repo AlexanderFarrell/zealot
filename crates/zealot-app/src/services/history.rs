@@ -62,6 +62,8 @@ pub struct HistoryEntry {
     pub account_id: Option<Id>,
     pub username: Option<String>,
     pub device: Option<String>,
+    /// The client that made it: `cli`, `mcp: claude-code`, `web`...
+    pub client: Option<String>,
     pub rule_id: Option<i64>,
     pub changes: Vec<HistoryChange>,
 }
@@ -210,6 +212,7 @@ impl HistoryService {
                     account_id: r.account_id,
                     username: r.account_id.and_then(|id| names.get(&id).cloned()),
                     device: r.device.clone(),
+                    client: r.client.clone(),
                     rule_id: r.rule_id,
                     changes: vec![change],
                 }),

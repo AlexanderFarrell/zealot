@@ -4,7 +4,7 @@ import { DesktopClient } from './desktop_client';
 import { DesktopLoginScreen } from './screens/desktop_login_screen';
 import { ConnectionSetupScreen } from './screens/connection_setup_screen';
 import { tryLoadCredentials, completeLoginWithKey, completeLocalLogin, isLocalMode, logout, getAPI } from './desktop_core';
-import { LocalServer, LocalServerSettings, errorText, type LocalConnection } from './local_server';
+import { LocalServer, LocalServerSettings, errorText, versionWarning, type LocalConnection } from './local_server';
 import { installFetchOverride } from './desktop_fetch';
 
 // Mark the document so CSS can distinguish Tauri native app from browser.
@@ -32,16 +32,20 @@ function enableLocalSettings(): void {
 async function boot(): Promise<void> {
     appEl.innerHTML = '';
 
-    // Local mode: the server is this app's child, so start it first. Remote
-    // mode never starts it.
+    // Local mode: connect to this computer's Zealot service, starting it if
+    // it's installed and stopped. The app never runs a daemon of its own.
     if (isLocalMode()) {
         try {
             const connection = await LocalServer.start();
             await completeLocalLogin(connection.url, connection.token);
             enableLocalSettings();
             showDirectApp();
+            void LocalServer.info().then((info) => {
+                const warning = versionWarning(info);
+                if (warning) Popups.add(warning);
+            }).catch(() => undefined);
         } catch (err) {
-            showConnectionSetup(`The local server didn't start: ${errorText(err)}`);
+            showConnectionSetup(errorText(err));
         }
         return;
     }

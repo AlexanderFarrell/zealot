@@ -49,11 +49,26 @@ tokio::task_local! {
     /// The device of the request being served, set by the HTTP layer once it
     /// knows the caller's key.
     static REQUEST_DEVICE: RefCell<Option<String>>;
+    /// The client of the request being served (`X-Zealot-Client`).
+    static REQUEST_CLIENT: Option<String>;
 }
 
 /// Serve `fut` with a slot for its device; [`set_request_device`] fills it.
 pub async fn with_request_device<F: std::future::Future>(fut: F) -> F::Output {
-    REQUEST_DEVICE.scope(RefCell::new(None), fut).await
+    with_request(None, fut).await
+}
+
+/// Serve `fut` as a request from `client` (Z-E17-013 R8), with a slot for
+/// its device.
+pub async fn with_request<F: std::future::Future>(client: Option<String>, fut: F) -> F::Output {
+    REQUEST_CLIENT
+        .scope(client, REQUEST_DEVICE.scope(RefCell::new(None), fut))
+        .await
+}
+
+/// The client of the request being served, if it said.
+pub fn current_client() -> Option<String> {
+    REQUEST_CLIENT.try_with(|c| c.clone()).ok().flatten()
 }
 
 /// Record the device of the request being served. Outside a request, a no-op.
@@ -96,6 +111,8 @@ pub fn is_open() -> bool {
 pub struct ChangeOptions {
     pub account_id: Id,
     pub device: Option<String>,
+    /// The client that made the change (Z-E17-013 R8).
+    pub client: Option<String>,
     /// When the edit was made; `None` for now. A set time also keeps the
     /// change set from folding into an open editing session.
     pub edited_at: Option<i64>,
@@ -187,6 +204,7 @@ impl ChangeSets {
             ChangeOptions {
                 account_id,
                 device,
+                client: current_client(),
                 edited_at: None,
                 record: true,
             },
@@ -208,6 +226,7 @@ impl ChangeSets {
         let ChangeOptions {
             account_id,
             device,
+            client,
             edited_at,
             record,
         } = options;
@@ -240,6 +259,12 @@ impl ChangeSets {
                 meta: ChangeMeta {
                     account_id,
                     device,
+                    // Rule writes record their rule, never a client.
+                    client: if current_rule_id().is_some() {
+                        None
+                    } else {
+                        client
+                    },
                     rule_id: current_rule_id(),
                     edited_at: edited_at.unwrap_or_else(now_ms),
                     // An applied sync change is its own step in history.

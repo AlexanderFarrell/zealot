@@ -84,11 +84,14 @@ fn sync_err(err: SyncError) -> HttpError {
         SyncError::Wire(_) => HttpError::UserError {
             err: err.to_string(),
         },
-        SyncError::Hub(HubError::Unreachable(_) | HubError::Refused(_) | HubError::NoKey(_)) => {
-            HttpError::Conflict {
-                message: err.to_string(),
-            }
-        }
+        SyncError::Hub(
+            HubError::Unreachable(_)
+            | HubError::Refused(_)
+            | HubError::NoKey(_)
+            | HubError::Unauthorized(_),
+        ) => HttpError::Conflict {
+            message: err.to_string(),
+        },
         SyncError::MediaMissing(_) => HttpError::NotFound,
         SyncError::MediaHash(_) => HttpError::UserError {
             err: err.to_string(),
@@ -235,6 +238,8 @@ async fn status(
         serde_json::to_value(state.services.sync.status()).map_err(|_| HttpError::Internal)?;
     status["role"] = json!(counter.role.as_str());
     status["ids_left"] = json!(counter.remaining().map(|r| r + counter.queued));
+    status["version"] = json!(super::health::build_version());
+    status["requests"] = json!(crate::hub_client::requests::counts());
     Ok(Json(status))
 }
 

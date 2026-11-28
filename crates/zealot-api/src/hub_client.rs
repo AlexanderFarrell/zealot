@@ -224,11 +224,70 @@ impl HttpHub {
             .map(|(_, k)| k.clone())
             .ok_or("no hub keys stored for this replica")?;
         Ok(Self {
-            client: reqwest::Client::new(),
+            client: hub_http_client(),
             url: url.trim_end_matches('/').to_string(),
             keys: keys.into_iter().collect(),
             pull_key,
         })
+    }
+}
+
+/// The daemon's HTTP client for its hub. A hub behind a firewall that drops
+/// packets must fail the sync, not hang it (Z-E17-013 S3): connecting gives
+/// up after 10 seconds, and a stalled answer after 30 seconds of silence
+/// (per read, so a large media file on a slow link still arrives).
+fn hub_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .read_timeout(std::time::Duration::from_secs(30))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+/// A hub's error answer: a key it won't take (revoked, wrong) is told apart
+/// from other refusals (Z-E17-013 R12).
+fn refusal(status: reqwest::StatusCode, body: String) -> HubError {
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        HubError::Unauthorized(format!("{status}: {body}"))
+    } else {
+        HubError::Refused(format!("{status}: {body}"))
+    }
+}
+
+/// Requests this process has made to its hub since start, by kind
+/// (Z-E17-013 R13). One daemon per process, so plain counters do.
+pub mod requests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use serde::Serialize;
+
+    pub(super) static PUSH: AtomicU64 = AtomicU64::new(0);
+    pub(super) static PULL: AtomicU64 = AtomicU64::new(0);
+    pub(super) static LEASE: AtomicU64 = AtomicU64::new(0);
+    pub(super) static MEDIA: AtomicU64 = AtomicU64::new(0);
+    pub(super) static OTHER: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn count(counter: &AtomicU64) {
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+    pub struct Counts {
+        pub push: u64,
+        pub pull: u64,
+        pub lease: u64,
+        pub media: u64,
+        pub other: u64,
+    }
+
+    pub fn counts() -> Counts {
+        Counts {
+            push: PUSH.load(Ordering::Relaxed),
+            pull: PULL.load(Ordering::Relaxed),
+            lease: LEASE.load(Ordering::Relaxed),
+            media: MEDIA.load(Ordering::Relaxed),
+            other: OTHER.load(Ordering::Relaxed),
+        }
     }
 }
 
@@ -243,7 +302,7 @@ async fn answer<T: serde::de::DeserializeOwned>(
     let status = response.status();
     if !status.is_success() {
         let body = response.text().await.unwrap_or_default();
-        return Err(HubError::Refused(format!("{status}: {body}")));
+        return Err(refusal(status, body));
     }
     response
         .json()
@@ -300,6 +359,7 @@ impl HubPort for HttpHub {
         let body = PushRequest {
             change_sets: change_sets.to_vec(),
         };
+        requests::count(&requests::PUSH);
         block(async {
             let sent = self
                 .client
@@ -313,6 +373,7 @@ impl HubPort for HttpHub {
     }
 
     fn pull(&self, scope_id: i64, after: i64, limit: i64) -> Result<PullPage, HubError> {
+        requests::count(&requests::PULL);
         self.get(
             "/sync/pull",
             &[("scope", scope_id), ("after", after), ("limit", limit)],
@@ -320,6 +381,7 @@ impl HubPort for HttpHub {
     }
 
     fn scopes(&self) -> Result<Vec<WireScope>, HubError> {
+        requests::count(&requests::OTHER);
         self.get::<ScopeList>("/sync/scopes", &[]).map(|l| l.scopes)
     }
 
@@ -328,6 +390,7 @@ impl HubPort for HttpHub {
     }
 
     fn media_get(&self, media_id: i64) -> Result<Vec<u8>, HubError> {
+        requests::count(&requests::MEDIA);
         block(async {
             let response = self
                 .client
@@ -339,7 +402,7 @@ impl HubPort for HttpHub {
             let status = response.status();
             if !status.is_success() {
                 let body = response.text().await.unwrap_or_default();
-                return Err(HubError::Refused(format!("{status}: {body}")));
+                return Err(refusal(status, body));
             }
             Ok(response
                 .bytes()
@@ -350,6 +413,7 @@ impl HubPort for HttpHub {
     }
 
     fn media_put(&self, media_id: i64, bytes: &[u8]) -> Result<(), HubError> {
+        requests::count(&requests::MEDIA);
         block(async {
             let response = self
                 .client
@@ -362,13 +426,14 @@ impl HubPort for HttpHub {
             let status = response.status();
             if !status.is_success() {
                 let body = response.text().await.unwrap_or_default();
-                return Err(HubError::Refused(format!("{status}: {body}")));
+                return Err(refusal(status, body));
             }
             Ok(())
         })
     }
 
     fn media_missing(&self) -> Result<Vec<i64>, HubError> {
+        requests::count(&requests::MEDIA);
         self.get::<MissingList>("/sync/media-missing", &[])
             .map(|l| l.media_ids)
     }
@@ -403,6 +468,7 @@ impl HubPort for HttpHub {
     }
 
     fn lease(&self) -> Result<IdLease, HubError> {
+        requests::count(&requests::LEASE);
         let lease: WireLease = block(async {
             let sent = self
                 .client

@@ -1,72 +1,59 @@
-//! Local server mode (Z131, Sync v2 Z-E17-007): the desktop app runs
-//! `zealot-server local` as a child process, the machine's daemon. The app
-//! never touches the database itself; it starts, stops and health-checks the
-//! server and talks to it over HTTP like any other server
-//! (docs/desktop-mode-boundaries.md, docs/local-mode.md).
+//! The desktop app on this machine's Zealot service (Z-E17-013 R10). The
+//! daemon (`zealot-server local`) runs as a per-user service that
+//! `zealot-server service install` sets up; the app never starts one
+//! itself. It reads the service's `service.json` in the data folder, checks
+//! it answers, and asks the service manager to start, stop or restart it.
+//! Quitting the app leaves it running. First-run setup makes the data
+//! folder (`local init` or `replica init`) and ends with `service install`.
 //!
-//! - **Binary:** `ZEALOT_SERVER_BIN`, else `zealot-server` beside the app's
-//!   executable (where a bundled sidecar lands), else on `PATH`.
+//! - **Binary:** the one `service.json` names; for setup, `ZEALOT_SERVER_BIN`,
+//!   else `zealot-server` beside the app's executable, else on `PATH`.
 //! - **Data folder:** `ZEALOT_DATA_DIR`, else the OS app data folder:
 //!   `zealot` (`zealot-dev` for Zealot Dev, so a test build never opens the
 //!   real one).
-//! - **Port:** 8457 when free, else any free localhost port. Only
-//!   `127.0.0.1` is used.
-//! - **Local token:** the key the app uses against the local server, kept
-//!   in the OS keychain.
-//! - **Log:** `logs/server.log` in the data folder.
+//! - **Service:** `zealot` on port 8457, `zealot-dev` on 8458 for Zealot Dev
+//!   (`ZEALOT_SERVICE_NAME` and `ZEALOT_SERVICE_PORT` override, for tests).
+//! - **Local token:** kept in the OS keychain by `service install`.
+//! - **Log:** `logs/server.log` in the data folder, written by the daemon.
 
 use std::{
+    fs::File,
     io::{Read, Write},
-    net::{TcpListener, TcpStream},
+    net::TcpStream,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::Mutex,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-const DEFAULT_PORT: u16 = 8457;
 const KEYCHAIN_SERVICE: &str = "Zealot local token";
+/// This build's version with the git commit, compared with the daemon's.
+pub const APP_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("ZEALOT_GIT_COMMIT"));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum Status {
+    /// No service for this data folder.
+    NotInstalled,
+    /// Installed, not running.
     Stopped,
+    /// The daemon holds the folder but doesn't answer yet (migrating).
     Starting,
     Running,
-    Unhealthy,
-    Error,
 }
 
+/// The app's handle on the local service. It keeps no state: the service
+/// manager and the daemon do.
 #[derive(Default)]
-pub struct LocalServer {
-    inner: Mutex<Inner>,
-}
-
-struct Inner {
-    child: Option<Child>,
-    port: Option<u16>,
-    status: Status,
-    error: Option<String>,
-}
-
-impl Default for Inner {
-    fn default() -> Self {
-        Self {
-            child: None,
-            port: None,
-            status: Status::Stopped,
-            error: None,
-        }
-    }
-}
+pub struct LocalServer;
 
 /// What the app shows about the local server.
 #[derive(Debug, Clone, Serialize)]
 pub struct Info {
     pub status: Status,
-    pub error: Option<String>,
+    /// What to tell the person, with the command to run, when it isn't running.
+    pub message: Option<String>,
     pub url: Option<String>,
     pub data_dir: String,
     pub log_path: String,
@@ -75,6 +62,11 @@ pub struct Info {
     pub initialized: bool,
     /// The data folder is a replica of a hub.
     pub replica: bool,
+    /// The service's name, once installed.
+    pub service: Option<String>,
+    pub app_version: String,
+    /// The running daemon's version, when it answers.
+    pub daemon_version: Option<String>,
 }
 
 /// The URL and token the app connects with.
@@ -83,6 +75,43 @@ pub struct Connection {
     pub url: String,
     pub token: String,
 }
+
+/// What `service install` wrote into the data folder.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ServiceFile {
+    pub name: String,
+    pub port: u16,
+    pub binary: PathBuf,
+}
+
+impl ServiceFile {
+    pub fn read(dir: &Path) -> Option<Self> {
+        let text = std::fs::read_to_string(dir.join("service.json")).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+}
+
+/// The service this build of the app uses: `zealot` on 8457, or
+/// `zealot-dev` on 8458 for Zealot Dev.
+pub fn service_for(identifier: &str) -> (String, u16) {
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let (name, port) = if identifier.ends_with(".dev") {
+        ("zealot-dev", 8458)
+    } else {
+        ("zealot", 8457)
+    };
+    (
+        env("ZEALOT_SERVICE_NAME").unwrap_or_else(|| name.to_string()),
+        env("ZEALOT_SERVICE_PORT")
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(port),
+    )
+}
+
+pub const NOT_INSTALLED: &str =
+    "Zealot isn't set up as a service on this computer.\nSet it up: zealot-server service install";
+pub const STOPPED: &str =
+    "Zealot isn't running on this computer.\nStart it: zealot-server service start";
 
 pub fn data_dir(identifier: &str) -> PathBuf {
     if let Ok(dir) = std::env::var("ZEALOT_DATA_DIR")
@@ -132,17 +161,6 @@ fn need_binary() -> Result<PathBuf, String> {
     })
 }
 
-/// 8457 when it's free, else a free port the OS picks.
-pub fn pick_port() -> Result<u16, String> {
-    if TcpListener::bind(("127.0.0.1", DEFAULT_PORT)).is_ok() {
-        return Ok(DEFAULT_PORT);
-    }
-    TcpListener::bind(("127.0.0.1", 0))
-        .and_then(|l| l.local_addr())
-        .map(|a| a.port())
-        .map_err(|e| format!("no free localhost port: {e}"))
-}
-
 /// `GET /health` answers 200.
 pub fn healthy(port: u16) -> bool {
     let Ok(mut stream) =
@@ -176,7 +194,9 @@ fn token_file(dir: &Path) -> Option<PathBuf> {
 
 fn stored_token(dir: &Path) -> Result<Option<String>, String> {
     if let Some(file) = token_file(dir) {
-        return Ok(std::fs::read_to_string(file).ok().map(|t| t.trim().to_string()));
+        return Ok(std::fs::read_to_string(file)
+            .ok()
+            .map(|t| t.trim().to_string()));
     }
     match token_entry(dir)?.get_password() {
         Ok(t) => Ok(Some(t)),
@@ -212,7 +232,10 @@ pub fn log_tail(dir: &Path, lines: usize) -> String {
 fn token_from(output: &str) -> Option<String> {
     output
         .lines()
-        .find_map(|l| l.split_once("local token for ").and_then(|(_, rest)| rest.split_once(": ")))
+        .find_map(|l| {
+            l.split_once("local token for ")
+                .and_then(|(_, rest)| rest.split_once(": "))
+        })
         .map(|(_, token)| token.trim().to_string())
         .filter(|t| !t.is_empty())
 }
@@ -231,30 +254,47 @@ pub enum Setup {
 
 impl LocalServer {
     pub fn info(&self, dir: &Path) -> Info {
-        let mut inner = self.inner.lock().expect("local server lock");
-        refresh(&mut inner, dir);
+        let service = ServiceFile::read(dir);
+        let (status, daemon_version) = match &service {
+            None => (Status::NotInstalled, None),
+            Some(sf) => match daemon_version(sf.port) {
+                Some(v) => (Status::Running, Some(v)),
+                None if folder_locked(dir) => (Status::Starting, None),
+                None => (Status::Stopped, None),
+            },
+        };
+        let message = match status {
+            Status::NotInstalled => Some(NOT_INSTALLED.to_string()),
+            Status::Stopped => Some(STOPPED.to_string()),
+            Status::Starting | Status::Running => None,
+        };
         Info {
-            status: inner.status,
-            error: inner.error.clone(),
-            url: inner.port.map(|p| format!("http://127.0.0.1:{p}")),
+            status,
+            message,
+            url: service
+                .as_ref()
+                .map(|sf| format!("http://127.0.0.1:{}", sf.port)),
             data_dir: dir.to_string_lossy().into_owned(),
             log_path: log_path(dir).to_string_lossy().into_owned(),
-            binary: binary().map(|b| b.to_string_lossy().into_owned()),
+            binary: server_binary(dir).map(|b| b.to_string_lossy().into_owned()),
             initialized: dir.join("zealot.db").is_file(),
             replica: dir.join("replica.json").is_file(),
+            service: service.map(|sf| sf.name),
+            app_version: APP_VERSION.to_string(),
+            daemon_version,
         }
     }
 
     /// First run: make the data folder a standalone notebook or a copy of a
-    /// hub, and keep the local token it prints. The server must be stopped.
-    pub fn setup(&self, dir: &Path, setup: Setup) -> Result<(), String> {
-        self.stop();
+    /// hub, then install it as this machine's service, which connects the
+    /// clients and keeps the app's token (R10).
+    pub fn setup(&self, dir: &Path, service: (&str, u16), setup: Setup) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         if dir.join("zealot.db").exists() {
             return Err(format!("{} already holds a Zealot database", dir.display()));
         }
         let bin = need_binary()?;
-        let mut cmd = Command::new(bin);
+        let mut cmd = Command::new(&bin);
         match &setup {
             Setup::Standalone { username } => {
                 cmd.args(["local", "--data-dir"])
@@ -269,136 +309,93 @@ impl LocalServer {
             } => {
                 cmd.args(["replica", "--data-dir"])
                     .arg(dir)
-                    .args(["init", "--hub", hub, "--username", username, "--device", device])
+                    .args([
+                        "init",
+                        "--hub",
+                        hub,
+                        "--username",
+                        username,
+                        "--device",
+                        device,
+                    ])
                     .env("ZEALOT_HUB_PASSWORD", password);
             }
         }
-        let out = cmd
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("could not run zealot-server: {e}"))?;
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            let msg = stderr
-                .lines()
-                .rev()
-                .find(|l| !l.trim().is_empty())
-                .unwrap_or("setup failed");
-            return Err(msg.trim_start_matches("Error: ").trim_matches('"').to_string());
+        let stdout = run_server(cmd, "setup failed")?;
+        // Kept now so the app can connect even if the install below fails;
+        // install replaces it.
+        if let Some(token) = token_from(&stdout) {
+            keep_token(dir, &token)?;
         }
-        let token = token_from(&stdout).ok_or("setup printed no local token")?;
-        keep_token(dir, &token)
+        self.install(dir, service)
     }
 
-    /// Start the server if it isn't running, wait until it answers, and
-    /// return how to connect.
+    /// `zealot-server service install` for this folder: the service, the
+    /// clients' profile and the app's token.
+    pub fn install(&self, dir: &Path, (name, port): (&str, u16)) -> Result<(), String> {
+        let mut cmd = Command::new(need_binary()?);
+        cmd.args([
+            "service",
+            "install",
+            "--name",
+            name,
+            "--port",
+            &port.to_string(),
+            "--data-dir",
+        ])
+        .arg(dir);
+        run_server(cmd, "service install failed").map(|_| ())
+    }
+
+    /// Connect to the service, starting it if it's installed and stopped,
+    /// and wait until it answers.
     pub fn start(&self, dir: &Path) -> Result<Connection, String> {
-        let token = stored_token(dir)?
-            .ok_or("this data folder isn't set up yet; set it up from the connection screen")?;
-        let mut inner = self.inner.lock().expect("local server lock");
-        refresh(&mut inner, dir);
-        if inner.status == Status::Running
-            && let Some(port) = inner.port
-        {
-            return Ok(Connection {
-                url: format!("http://127.0.0.1:{port}"),
-                token,
-            });
+        let sf = ServiceFile::read(dir).ok_or(NOT_INSTALLED)?;
+        if daemon_version(sf.port).is_none() {
+            self.control(dir, &sf, "start")?;
+            wait_until_up(dir, sf.port)?;
         }
-        if let Some(mut child) = inner.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        let fail = |inner: &mut Inner, msg: String| {
-            inner.status = Status::Error;
-            inner.error = Some(msg.clone());
-            msg
-        };
-        let bin = match need_binary() {
-            Ok(b) => b,
-            Err(e) => return Err(fail(&mut inner, e)),
-        };
-        let port = match pick_port() {
-            Ok(p) => p,
-            Err(e) => return Err(fail(&mut inner, e)),
-        };
-        let log = log_path(dir);
-        if let Some(parent) = log.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log)
-            .map_err(|e| format!("{}: {e}", log.display()))?;
-        let err_file = file.try_clone().map_err(|e| e.to_string())?;
-        let child = Command::new(bin)
-            .args(["local", "--data-dir"])
-            .arg(dir)
-            .args(["--port", &port.to_string()])
-            .env("RUST_LOG", std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into()))
-            .stdin(Stdio::null())
-            .stdout(file)
-            .stderr(err_file)
-            .spawn();
-        let child = match child {
-            Ok(c) => c,
-            Err(e) => return Err(fail(&mut inner, format!("could not start zealot-server: {e}"))),
-        };
-        inner.child = Some(child);
-        inner.port = Some(port);
-        inner.status = Status::Starting;
-        inner.error = None;
-
-        // Migrations run before it listens; give a large database time.
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(60) {
-            if let Some(child) = inner.child.as_mut()
-                && let Ok(Some(code)) = child.try_wait()
-            {
-                inner.child = None;
-                let tail = log_tail(dir, 5);
-                return Err(fail(
-                    &mut inner,
-                    format!("zealot-server stopped ({code}) while starting:\n{tail}"),
-                ));
-            }
-            if healthy(port) {
-                inner.status = Status::Running;
-                return Ok(Connection {
-                    url: format!("http://127.0.0.1:{port}"),
-                    token,
-                });
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        Err(fail(
-            &mut inner,
-            "zealot-server didn't answer within 60 seconds".into(),
-        ))
+        self.connection(dir, &sf)
     }
 
-    pub fn stop(&self) {
-        let mut inner = self.inner.lock().expect("local server lock");
-        if let Some(mut child) = inner.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        inner.status = Status::Stopped;
-        inner.port = None;
-        inner.error = None;
+    /// Stop the service; it starts again at the next login or `start`.
+    pub fn stop(&self, dir: &Path) -> Result<(), String> {
+        let sf = ServiceFile::read(dir).ok_or(NOT_INSTALLED)?;
+        self.control(dir, &sf, "stop")
     }
 
     pub fn restart(&self, dir: &Path) -> Result<Connection, String> {
-        self.stop();
-        self.start(dir)
+        let sf = ServiceFile::read(dir).ok_or(NOT_INSTALLED)?;
+        self.control(dir, &sf, "restart")?;
+        // The old process may still answer for a moment.
+        std::thread::sleep(Duration::from_millis(500));
+        wait_until_up(dir, sf.port)?;
+        self.connection(dir, &sf)
+    }
+
+    fn connection(&self, dir: &Path, sf: &ServiceFile) -> Result<Connection, String> {
+        let token = stored_token(dir)?.ok_or(
+            "this computer has no token for the local service; run `zealot-server service install` again",
+        )?;
+        Ok(Connection {
+            url: format!("http://127.0.0.1:{}", sf.port),
+            token,
+        })
+    }
+
+    fn control(&self, dir: &Path, sf: &ServiceFile, verb: &str) -> Result<(), String> {
+        let bin = server_binary(dir).ok_or_else(|| need_binary().unwrap_err())?;
+        let mut cmd = Command::new(bin);
+        cmd.args(["service", verb, "--name", &sf.name, "--data-dir"])
+            .arg(dir);
+        run_server(cmd, &format!("service {verb} failed")).map(|_| ())
     }
 
     /// A backup bundle of the whole local state (database and media), with
-    /// the server's own backup command. Returns where it went.
+    /// the server's own backup command, safe while the daemon runs. Returns
+    /// where it went.
     pub fn backup(&self, dir: &Path) -> Result<String, String> {
-        let bin = need_binary()?;
+        let bin = server_binary(dir).ok_or_else(|| need_binary().unwrap_err())?;
         let out = Command::new(bin)
             .args(["backup", "create", "--json"])
             .env("DATABASE", "sqlite")
@@ -416,27 +413,76 @@ impl LocalServer {
     }
 }
 
-/// Bring the status up to date: a child that exited is an error, a running
-/// one that doesn't answer is unhealthy.
-fn refresh(inner: &mut Inner, dir: &Path) {
-    if let Some(child) = inner.child.as_mut()
-        && let Ok(Some(code)) = child.try_wait()
-    {
-        inner.child = None;
-        inner.status = Status::Error;
-        inner.error = Some(format!("zealot-server stopped ({code}):\n{}", log_tail(dir, 5)));
-        return;
+/// The binary the folder's service runs, else the one setup would use.
+fn server_binary(dir: &Path) -> Option<PathBuf> {
+    ServiceFile::read(dir)
+        .map(|sf| sf.binary)
+        .filter(|b| b.is_file())
+        .or_else(binary)
+}
+
+/// Run a zealot-server command; its last error line on failure.
+fn run_server(mut cmd: Command, failed: &str) -> Result<String, String> {
+    let out = cmd
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("could not run zealot-server: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let msg = stderr
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or(failed);
+        return Err(msg
+            .trim_start_matches("Error: ")
+            .trim_matches('"')
+            .to_string());
     }
-    if inner.child.is_some()
-        && matches!(inner.status, Status::Running | Status::Unhealthy)
-        && let Some(port) = inner.port
-    {
-        inner.status = if healthy(port) {
-            Status::Running
-        } else {
-            Status::Unhealthy
-        };
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Migrations run before the daemon listens; give a large database time.
+fn wait_until_up(dir: &Path, port: u16) -> Result<(), String> {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(60) {
+        if healthy(port) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(200));
     }
+    Err(format!(
+        "Zealot didn't answer within 60 seconds. The end of its log:\n{}",
+        log_tail(dir, 5)
+    ))
+}
+
+/// Whether a daemon holds the folder's lock (it may still be migrating).
+fn folder_locked(dir: &Path) -> bool {
+    let path = dir.join("daemon.lock");
+    let Ok(file) = File::options().write(true).open(&path) else {
+        return false;
+    };
+    matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+}
+
+/// The daemon's version from `GET /health/version`, if it answers.
+pub fn daemon_version(port: u16) -> Option<String> {
+    let mut stream =
+        TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(500))
+            .ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    stream
+        .write_all(b"GET /health/version HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
+        .ok()?;
+    let mut text = String::new();
+    stream.read_to_string(&mut text).ok()?;
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    if !head.starts_with("HTTP/1.") || head.get(9..12) != Some("200") {
+        return None;
+    }
+    let json: serde_json::Value = serde_json::from_str(body).ok()?;
+    Some(json["version"].as_str().unwrap_or("unknown").to_string())
 }
 
 /// Open a folder in the OS file manager.
@@ -457,6 +503,21 @@ pub fn open_folder(dir: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("zealot-ls-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
     #[test]
     fn reads_the_token_from_setup_output() {
         let out = "holding scope 1 (alexander) as owner\nlocal token for alexander: abc123\n";
@@ -465,92 +526,166 @@ mod tests {
     }
 
     #[test]
-    fn dev_builds_use_their_own_folder() {
-        if std::env::var("ZEALOT_DATA_DIR").is_ok() {
+    fn dev_builds_use_their_own_folder_and_service() {
+        if std::env::var("ZEALOT_DATA_DIR").is_ok() || std::env::var("ZEALOT_SERVICE_NAME").is_ok()
+        {
             return;
         }
         assert!(data_dir("com.zealot.desktop.dev").ends_with("zealot-dev"));
         assert!(data_dir("com.zealot.desktop").ends_with("zealot"));
+        assert_eq!(service_for("com.zealot.desktop"), ("zealot".into(), 8457));
+        assert_eq!(
+            service_for("com.zealot.desktop.dev"),
+            ("zealot-dev".into(), 8458)
+        );
     }
 
     #[test]
-    fn a_free_port_is_found_when_the_default_is_taken() {
-        let _hold = TcpListener::bind(("127.0.0.1", DEFAULT_PORT));
-        let port = pick_port().unwrap();
-        assert!(port > 0);
-        assert!(TcpListener::bind(("127.0.0.1", port)).is_ok());
+    fn without_a_service_it_says_how_to_set_one_up() {
+        let dir = temp("none");
+        let info = LocalServer.info(&dir);
+        assert_eq!(info.status, Status::NotInstalled);
+        assert!(
+            info.message
+                .unwrap()
+                .contains("zealot-server service install")
+        );
+        assert!(
+            LocalServer
+                .start(&dir)
+                .unwrap_err()
+                .contains("isn't set up as a service")
+        );
+    }
+
+    #[test]
+    fn an_installed_service_that_does_not_answer_is_stopped() {
+        let dir = temp("stopped");
+        let port = free_port();
+        std::fs::write(
+            dir.join("service.json"),
+            format!(r#"{{"name":"zealot","port":{port},"binary":"/nonexistent","data_dir":"x","manager":"systemd","unit":"x"}}"#),
+        )
+        .unwrap();
+        let info = LocalServer.info(&dir);
+        assert_eq!(info.status, Status::Stopped);
+        assert_eq!(info.service.as_deref(), Some("zealot"));
+        assert!(
+            info.message
+                .unwrap()
+                .contains("zealot-server service start")
+        );
+        assert_eq!(info.url, Some(format!("http://127.0.0.1:{port}")));
+    }
+
+    #[test]
+    fn a_locked_folder_that_does_not_answer_is_starting() {
+        let dir = temp("starting");
+        std::fs::write(
+            dir.join("service.json"),
+            format!(
+                r#"{{"name":"zealot","port":{},"binary":"/x"}}"#,
+                free_port()
+            ),
+        )
+        .unwrap();
+        let lock = File::create(dir.join("daemon.lock")).unwrap();
+        lock.try_lock().unwrap();
+        assert_eq!(LocalServer.info(&dir).status, Status::Starting);
+        drop(lock);
+        assert_eq!(LocalServer.info(&dir).status, Status::Stopped);
     }
 
     #[test]
     fn a_closed_port_is_not_healthy() {
-        let port = TcpListener::bind(("127.0.0.1", 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = free_port();
         assert!(!healthy(port));
+        assert_eq!(daemon_version(port), None);
     }
 
-    /// The whole life of a local server with the real binary: set up,
-    /// start, health, a second start reuses it, a port clash moves it,
-    /// stop. Runs when `ZEALOT_SERVER_BIN` points at a built zealot-server.
     #[test]
-    fn runs_the_real_server() {
-        let Ok(bin) = std::env::var("ZEALOT_SERVER_BIN") else {
-            eprintln!("skipped: set ZEALOT_SERVER_BIN");
+    fn the_app_version_carries_the_commit() {
+        assert!(APP_VERSION.contains('+'));
+    }
+
+    /// The whole life with the real binary and a real service: set up
+    /// (which installs the service), connect, the daemon outlives a
+    /// stop/start of the app's handle, stop, start, uninstall. Runs when
+    /// `ZEALOT_SERVER_BIN` and `ZEALOT_TEST_SERVICE` (a throwaway service
+    /// name) are set; it installs a user service under that name.
+    #[test]
+    fn runs_the_real_service() {
+        let (Ok(bin), Ok(name)) = (
+            std::env::var("ZEALOT_SERVER_BIN"),
+            std::env::var("ZEALOT_TEST_SERVICE"),
+        ) else {
+            eprintln!("skipped: set ZEALOT_SERVER_BIN and ZEALOT_TEST_SERVICE");
             return;
         };
         assert!(Path::new(&bin).is_file());
         // SAFETY: tests that read these run in this one test.
-        unsafe { std::env::set_var("ZEALOT_TOKEN_STORE", "file") };
-        let dir = std::env::temp_dir().join(format!("zealot-ls-real-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let server = LocalServer::default();
-
-        assert!(server.start(&dir).is_err(), "not set up yet");
+        unsafe {
+            std::env::set_var("ZEALOT_TOKEN_STORE", "file");
+            std::env::set_var(
+                "ZEALOT_CONFIG",
+                std::env::temp_dir().join(format!("zealot-ls-cfg-{}.toml", std::process::id())),
+            );
+        }
+        let dir = temp("real");
+        let port = free_port();
+        let server = LocalServer;
         server
-            .setup(&dir, Setup::Standalone { username: "me".into() })
+            .setup(
+                &dir,
+                (&name, port),
+                Setup::Standalone {
+                    username: "me".into(),
+                },
+            )
             .unwrap();
-        assert!(server.setup(&dir, Setup::Standalone { username: "me".into() }).is_err());
-        let info = server.info(&dir);
-        assert!(info.initialized && !info.replica);
-
-        // Hold 8457 so the server has to find another port.
-        let _hold = TcpListener::bind(("127.0.0.1", DEFAULT_PORT));
+        assert!(
+            server
+                .setup(
+                    &dir,
+                    (&name, port),
+                    Setup::Standalone {
+                        username: "me".into()
+                    }
+                )
+                .is_err()
+        );
         let first = server.start(&dir).unwrap();
-        assert!(first.url.starts_with("http://127.0.0.1:"));
-        assert_eq!(server.info(&dir).status, Status::Running);
-        let again = server.start(&dir).unwrap();
-        assert_eq!(again.url, first.url, "a running server is reused");
-        let port: u16 = first.url.rsplit(':').next().unwrap().parse().unwrap();
-        assert!(healthy(port));
+        assert_eq!(first.url, format!("http://127.0.0.1:{port}"));
+        let info = server.info(&dir);
+        assert_eq!(info.status, Status::Running);
+        assert_eq!(
+            info.daemon_version.as_deref().map(|v| v.contains('+')),
+            Some(true)
+        );
+        assert_eq!(info.service.as_deref(), Some(name.as_str()));
 
         let bundle = server.backup(&dir).unwrap();
         assert!(Path::new(&bundle).exists(), "{bundle}");
 
-        server.stop();
+        server.stop(&dir).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
         assert_eq!(server.info(&dir).status, Status::Stopped);
-        assert!(!healthy(port));
-        assert!(log_tail(&dir, 50).contains("listening") || !log_tail(&dir, 50).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
+        let again = server.start(&dir).unwrap();
+        assert_eq!(again.url, first.url);
+        let restarted = server.restart(&dir).unwrap();
+        assert_eq!(restarted.url, first.url);
 
-    #[test]
-    fn status_reports_a_crashed_server() {
-        let dir = std::env::temp_dir().join(format!("zealot-ls-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("logs")).unwrap();
-        std::fs::write(dir.join("logs/server.log"), "boom: migration failed\n").unwrap();
-        let server = LocalServer::default();
-        {
-            let mut inner = server.inner.lock().unwrap();
-            inner.child = Some(Command::new("false").spawn().unwrap());
-            inner.status = Status::Running;
-            inner.port = Some(1);
-        }
-        std::thread::sleep(Duration::from_millis(300));
-        let info = server.info(&dir);
-        assert_eq!(info.status, Status::Error);
-        assert!(info.error.unwrap().contains("migration failed"));
-        let _ = std::fs::remove_dir_all(dir);
+        let out = Command::new(&bin)
+            .args(["service", "uninstall", "--name", &name, "--data-dir"])
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(server.info(&dir).status, Status::NotInstalled);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

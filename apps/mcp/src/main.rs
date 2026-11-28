@@ -11,7 +11,7 @@ async fn main() -> anyhow::Result<()> {
         .with_ansi(false)
         .init();
 
-    let config = Config::parse();
+    let config = Config::parse().resolve()?;
     config.validate()?;
 
     match config.mode {

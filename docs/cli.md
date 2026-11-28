@@ -192,8 +192,12 @@ zealot sync          # on a replica: push pending changes to the hub, then pull
 zealot conflicts     # edits that lost to a later edit, or the hub rejected
 ```
 
-Point the CLI at the local daemon (`ZEALOT_URL=http://127.0.0.1:8457` and a local token as `ZEALOT_API_KEY`) to sync
-the laptop's replica. The daemon also syncs by itself every few seconds. A local user with no
+`zealot-server service install` points the CLI at the local daemon: it writes a `local`
+profile (`http://127.0.0.1:8457`) and makes it the default, renaming a default that pointed at a
+hub to `hub` (`zealot --profile hub ...` still reaches it). The daemon syncs by itself on a
+schedule; `zealot status` shows its state (pending changes, last sync, backoff, hub requests),
+and if it isn't running, commands say `the local Zealot daemon isn't running: zealot-server
+service start` rather than falling back to the hub. A local user with no
 hub key has their changes held, not lost. Settings → Conflicts shows the same list, with a Sync
 now button on a replica. Setting up the daemon is in `docs/local-mode.md`.
 

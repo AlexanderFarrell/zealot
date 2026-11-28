@@ -11,6 +11,18 @@ export function SetApiKey(key: string | null): void {
     _apiKey = key;
 }
 
+// Which client this is, sent as X-Zealot-Client so history shows it
+// (Z-E17-013 R8): `web` in the browser; the desktop and mobile apps set theirs.
+let _clientLabel: string | null = 'web';
+
+export function SetClientLabel(label: string | null): void {
+    _clientLabel = label;
+}
+
+function withClient(headers: Record<string, string>): Record<string, string> {
+    return _clientLabel ? { ...headers, 'X-Zealot-Client': _clientLabel } : headers;
+}
+
 // Mobile sets this on window to route http/https calls through native HTTP (bypass CORS).
 function _fetch(url: string, init: RequestInit): Promise<Response> {
     const override = (typeof window !== 'undefined') && (window as Window & { __zealotFetch?: typeof fetch }).__zealotFetch;
@@ -96,6 +108,7 @@ async function buildRequestInit(
     headers: Record<string, string> = {},
     body?: BodyInit,
 ): Promise<RequestInit> {
+    headers = withClient(headers);
     if (_apiKey) {
         const finalHeaders: Record<string, string> = { ...headers, 'X-Api-Key': _apiKey };
         const init: RequestInit = { method, headers: finalHeaders };
@@ -165,7 +178,7 @@ export async function post_req(url: string, data: any, on_error: string = `Faile
  * earlier write) and ignores failures, so it suits best-effort signals only.
  */
 export function post_keepalive(url: string): void {
-    const headers: Record<string, string> = _apiKey ? { 'X-Api-Key': _apiKey } : withCsrf({});
+    const headers: Record<string, string> = withClient(_apiKey ? { 'X-Api-Key': _apiKey } : withCsrf({}));
     void _fetch(url, { method: 'POST', headers, keepalive: true, credentials: 'include' }).catch(() => undefined);
 }
 

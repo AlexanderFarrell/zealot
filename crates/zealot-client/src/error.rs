@@ -9,6 +9,9 @@ pub enum ApiError {
     Http { status: StatusCode, message: String },
     #[error(transparent)]
     Request(#[from] reqwest::Error),
+    /// A loopback URL that nothing answers on.
+    #[error("the local Zealot daemon isn't running: zealot-server service start")]
+    DaemonDown,
 }
 
 impl ApiError {

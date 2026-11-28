@@ -1,8 +1,13 @@
 mod backup;
+mod clients;
+mod daemon;
 mod local;
+mod service;
 
 use clap::{Args, Parser, Subcommand};
-use std::path::PathBuf;
+use daemon::{DaemonInfo, Exit, FolderLock, ServiceExit};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::Arc;
 use zealot_app::{
     app::AppState,
@@ -26,6 +31,7 @@ use zealot_lua::runner::LuaRuleRunner;
 #[derive(Parser)]
 #[command(
     name = "zealot-server",
+    version = daemon::VERSION,
     about = "Zealot server and operator recovery commands"
 )]
 struct Cli {
@@ -43,6 +49,49 @@ enum Command {
     Replica(Replica),
     /// Manage people on this server.
     User(User),
+    /// Run this machine's daemon as a per-user service: a systemd user unit
+    /// on Linux, a LaunchAgent on macOS.
+    Service(Service),
+}
+#[derive(Args)]
+struct Service {
+    /// The service's name: `zealot` (default), or e.g. `zealot-dev`.
+    #[arg(long, global = true)]
+    name: Option<String>,
+    /// Its data folder (default: the OS app data folder, `<name>` inside it).
+    #[arg(long, global = true)]
+    data_dir: Option<PathBuf>,
+    /// Its port (default 8457 for `zealot`, 8458 for `zealot-dev`).
+    #[arg(long, global = true)]
+    port: Option<i32>,
+    #[command(subcommand)]
+    command: ServiceCommand,
+}
+#[derive(Subcommand)]
+enum ServiceCommand {
+    /// Install the service, or update it, and (re)start it. It starts at
+    /// login, restarts after a crash, and runs this binary. It also connects
+    /// this machine's clients: a local token, the desktop app's copy, and a
+    /// `local` profile the CLI, TUI and MCP use by default.
+    Install {
+        /// Leave the clients alone.
+        #[arg(long)]
+        no_clients: bool,
+        /// Connect the clients as this person (default: the folder's own).
+        #[arg(long)]
+        username: Option<String>,
+        /// Name for the old default profile when it points at a hub
+        /// (default `hub`).
+        #[arg(long)]
+        hub_profile: Option<String>,
+    },
+    /// Stop and remove the service. The data folder is untouched.
+    Uninstall,
+    Start,
+    Stop,
+    Restart,
+    /// Installed or not, running or not, pid, port and the last exit.
+    Status,
 }
 #[derive(Args)]
 struct User {
@@ -205,19 +254,44 @@ struct Restore {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), String> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
-
+async fn main() -> ExitCode {
     let cli = Cli::parse();
+    let serving_local = matches!(
+        &cli.command,
+        Some(Command::Local(Local { command: None, .. }))
+    );
+    if !serving_local {
+        tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .init();
+    }
+    match run(cli).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(exit) => {
+            eprintln!("{}", exit.message);
+            if exit.code == daemon::EXIT_NO_RESTART
+                && std::env::var("ZEALOT_SERVICE_MANAGER").as_deref() == Ok("launchd")
+            {
+                // launchd can't skip one exit code; a clean exit keeps it
+                // from restarting us (see service.rs).
+                return ExitCode::SUCCESS;
+            }
+            ExitCode::from(exit.code)
+        }
+    }
+}
+
+async fn run(cli: Cli) -> Result<(), Exit> {
+    zealot_api::http::set_build(daemon::VERSION, daemon::COMMIT);
     let config = match cli.command {
         None => ZealotConfig::load_from_env(),
         Some(Command::Local(l)) => {
             let config = local_mode(l.dir)?;
+            let dir = daemon::data_dir_of(&config.db_filename);
             match l.command {
                 Some(LocalCommand::Init { username }) => {
-                    return local::init_standalone(&config, &username).await;
+                    let _lock = FolderLock::for_rewrite(&dir)?;
+                    return Ok(local::init_standalone(&config, &username).await?);
                 }
                 Some(LocalCommand::Join {
                     hub,
@@ -227,7 +301,8 @@ async fn main() -> Result<(), String> {
                     maps,
                     local_user,
                 }) => {
-                    return local::join(
+                    let _lock = FolderLock::for_rewrite(&dir)?;
+                    return Ok(local::join(
                         &config,
                         local::Join {
                             hub,
@@ -238,21 +313,22 @@ async fn main() -> Result<(), String> {
                             local_user,
                         },
                     )
-                    .await;
+                    .await?);
                 }
-                None => {}
+                None => return serve_local(config, dir).await,
             }
-            config
         }
         Some(Command::Replica(r)) => {
             let config = local_mode(r.dir)?;
-            return match r.command {
+            let dir = daemon::data_dir_of(&config.db_filename);
+            return Ok(match r.command {
                 ReplicaCommand::Init {
                     hub,
                     username,
                     device,
                     key_store,
                 } => {
+                    let _lock = FolderLock::for_rewrite(&dir)?;
                     local::init(
                         &config,
                         local::Init {
@@ -264,6 +340,8 @@ async fn main() -> Result<(), String> {
                     )
                     .await
                 }
+                // Allowed while the daemon runs; it picks the change up
+                // before its next sync.
                 ReplicaCommand::AddKey { username, key } => {
                     local::add_key(&config, &username, &key).await
                 }
@@ -274,46 +352,144 @@ async fn main() -> Result<(), String> {
                 ReplicaCommand::KeepAllMedia { setting } => {
                     local::keep_all_media(&config, setting == "on")
                 }
-                ReplicaCommand::Promote { username } => local::promote(&config, &username).await,
-                ReplicaCommand::Repoint { hub } => local::repoint(&config, &hub).await,
-            };
+                ReplicaCommand::Promote { username } => {
+                    let _lock = FolderLock::for_rewrite(&dir)?;
+                    local::promote(&config, &username).await
+                }
+                ReplicaCommand::Repoint { hub } => {
+                    let _lock = FolderLock::for_rewrite(&dir)?;
+                    local::repoint(&config, &hub).await
+                }
+            }?);
         }
         Some(Command::User(u)) => {
-            let config = match u.data_dir {
-                Some(dir) => local_mode(DataDir {
-                    data_dir: Some(dir),
-                    port: None,
-                })?,
-                None => ZealotConfig::load_from_env(),
+            let (config, _lock) = match u.data_dir {
+                Some(dir) => {
+                    let config = local_mode(DataDir {
+                        data_dir: Some(dir),
+                        port: None,
+                    })?;
+                    let lock = FolderLock::for_rewrite(&daemon::data_dir_of(&config.db_filename))?;
+                    (config, Some(lock))
+                }
+                None => (ZealotConfig::load_from_env(), None),
             };
-            return match u.command {
+            return Ok(match u.command {
                 UserCommand::SetPassword { username } => {
                     local::user_set_password(&config, &username).await
                 }
-            };
+            }?);
         }
-        Some(command) => return operator(command, &ZealotConfig::load_from_env()),
+        Some(Command::Service(s)) => return Ok(service_command(s).await?),
+        Some(command) => return Ok(operator(command, &ZealotConfig::load_from_env())?),
     };
+
+    // The hub (or a server run from the environment).
+    let (state, rx) = build_state(&config).await?;
+    start_tasks(&state, rx, &config, None)?;
+    Ok(zealot_api::http::run_http(state, config).await?)
+}
+
+/// The local daemon (Z-E17-013 R3, R4): lock the folder, back up and
+/// migrate, bind the port, then say who we are in `daemon.json`. A second
+/// daemon on the folder, or a taken port, exits with code 78 so the service
+/// doesn't restart it.
+async fn serve_local(config: ZealotConfig, dir: PathBuf) -> Result<(), Exit> {
+    init_daemon_log(&dir);
+    let service_run = std::env::var("ZEALOT_SERVICE").is_ok();
+    let stop = |exit: Exit| {
+        if service_run && exit.code == daemon::EXIT_NO_RESTART {
+            ServiceExit::record(&dir, exit.code, &exit.message);
+        }
+        tracing::error!(code = exit.code, "{}", exit.message);
+        exit
+    };
+    let _lock = FolderLock::for_daemon(&dir).map_err(stop)?;
+    let (state, rx) = build_state(&config).await?;
+    let address = config.get_host_port();
+    let listener = match tokio::net::TcpListener::bind(&address).await {
+        Ok(listener) => listener,
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            return Err(stop(Exit::no_restart(format!(
+                "port {} is taken by another program; free it, or serve this folder on \
+                 another port with --port",
+                config.port
+            ))));
+        }
+        Err(e) => return Err(Exit::from(format!("can't listen at {address}: {e}"))),
+    };
+    DaemonInfo {
+        pid: std::process::id(),
+        port: config.port,
+        version: daemon::VERSION.into(),
+        started_at: chrono::Utc::now().to_rfc3339(),
+    }
+    .write(&dir)?;
+    if service_run {
+        ServiceExit::clear(&dir);
+    }
+    state.services.sync.set_data_dir(&dir.to_string_lossy());
+    let replica = local::replica_config(&config)?.map(|(path, _)| local::HubLoader::new(path));
+    start_tasks(&state, rx, &config, replica)?;
+    tracing::info!(version = daemon::VERSION, folder = %dir.display(), port = config.port, "zealot daemon serving");
+    Ok(zealot_api::http::serve(listener, state).await?)
+}
+
+/// The daemon logs to `logs/server.log` in its folder, rotated at 10 MB
+/// keeping 3 files (R5), and to the terminal too when run by hand.
+fn init_daemon_log(dir: &Path) {
+    use std::io::IsTerminal;
+    use tracing_subscriber::fmt::writer::MakeWriterExt;
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,tower_http=warn"));
+    let log = daemon::RotatingLog::open(
+        dir.join("logs").join("server.log"),
+        daemon::RotatingLog::MAX_BYTES,
+        daemon::RotatingLog::KEEP,
+    );
+    match log {
+        Ok(log) => {
+            let file = std::sync::Mutex::new(log);
+            let builder = tracing_subscriber::fmt()
+                .with_env_filter(filter)
+                .with_ansi(false);
+            if std::io::stderr().is_terminal() {
+                builder.with_writer(file.and(std::io::stderr)).init();
+            } else {
+                builder.with_writer(file).init();
+            }
+        }
+        Err(e) => {
+            tracing_subscriber::fmt().with_env_filter(filter).init();
+            tracing::warn!(error = %e, "can't open logs/server.log; logging to stderr");
+        }
+    }
+}
+
+type Built = (AppState, tokio::sync::broadcast::Receiver<ZealotEvent>);
+
+/// Back up, connect (which migrates), and build the app.
+async fn build_state(config: &ZealotConfig) -> Result<Built, String> {
     // This happens before get_repo_from_config, whose successful connection applies migrations.
-    if config.backup_enabled && source_exists(&config) {
-        backup::create(&config, None, "pre-start")
+    if config.backup_enabled && source_exists(config) {
+        backup::create(config, None, "pre-start")
             .map_err(|e| format!("pre-start backup failed; migrations were not run: {e}"))?;
     }
-    let repos = get_repo_from_config(&config)
+    let repos = get_repo_from_config(config)
         .await
         .map_err(|e| format!("Failed to connect to database: {}", e))?;
 
     // Build services once with a noop runner to resolve the circular dependency
     // (LuaRuleRunner needs ZealotServices; ZealotServices needs a rule_runner port).
     let bootstrap_ports = ZealotPorts {
-        media: Arc::new(MediaFilesystemPort::new(&config)),
+        media: Arc::new(MediaFilesystemPort::new(config)),
         password: Arc::new(BcryptPasswordPort::new()),
         events: Arc::new(NoopEventPort),
         rule_runner: Arc::new(NoopRuleRunner),
     };
     let services = Arc::new(ZealotServices::new(bootstrap_ports.clone(), repos.clone()));
 
-    let (tx, mut rx) = tokio::sync::broadcast::channel::<ZealotEvent>(256);
+    let (tx, rx) = tokio::sync::broadcast::channel::<ZealotEvent>(256);
 
     let ports = ZealotPorts {
         events: Arc::new(BroadcastEventPort::new(tx)),
@@ -321,18 +497,20 @@ async fn main() -> Result<(), String> {
         ..bootstrap_ports
     };
 
-    let state = AppState::new(repos, ports);
+    Ok((AppState::new(repos, ports), rx))
+}
 
+/// The scheduler, sync (on a replica), backups and the rule event loop.
+fn start_tasks(
+    state: &AppState,
+    mut rx: tokio::sync::broadcast::Receiver<ZealotEvent>,
+    config: &ZealotConfig,
+    replica: Option<local::HubLoader>,
+) -> Result<(), String> {
     zealot_app::scheduler::start(state.clone());
-    if let Some((path, replica)) = local::replica_config(&config)? {
-        let hub = replica.hub(&path)?;
-        state.services.sync.set_hub(&replica.hub_url, Arc::new(hub));
-        state
-            .services
-            .sync
-            .set_keep_all_media(replica.keep_all_media);
-        start_sync_loop(state.services.sync.clone(), config.sync_interval_secs);
-        tracing::info!(hub = %replica.hub_url, device = %replica.device, "replica of hub");
+    if let Some(hub) = replica {
+        tracing::info!("replica of a hub; syncing on the schedule");
+        start_sync_loop(state.services.sync.clone(), hub, config.sync_interval_secs);
     } else {
         // The hub (or a standalone install) lists files from before the
         // manifest, or copied in by hand.
@@ -365,8 +543,75 @@ async fn main() -> Result<(), String> {
             }
         }
     });
+    Ok(())
+}
 
-    zealot_api::http::run_http(state, config).await
+async fn service_command(s: Service) -> Result<(), String> {
+    let name = s
+        .name
+        .clone()
+        .unwrap_or_else(|| service::DEFAULT_NAME.into());
+    let dir = || service::data_dir_for(&name, s.data_dir.clone());
+    match s.command {
+        ServiceCommand::Install {
+            no_clients,
+            username,
+            hub_profile,
+        } => {
+            let spec = service::Spec::resolve(s.name, s.data_dir, s.port)?;
+            service::ensure_set_up(&spec)?;
+            if !no_clients {
+                let config = local::local_config(&spec.data_dir, Some(spec.port));
+                let connected = clients::connect(
+                    &config,
+                    &spec,
+                    clients::Options {
+                        username,
+                        hub_profile,
+                    },
+                )
+                .await?;
+                println!(
+                    "clients connect as {} through profile {:?}",
+                    connected.username, connected.profile
+                );
+                for note in connected.notes {
+                    println!("  {note}");
+                }
+            }
+            let file = service::install(&spec)?;
+            println!(
+                "installed {} ({}) for {} on port {}",
+                file.name,
+                file.manager,
+                file.data_dir.display(),
+                file.port
+            );
+            println!("it runs {}", file.binary.display());
+        }
+        ServiceCommand::Uninstall => {
+            let file = service::uninstall(&dir())?;
+            println!(
+                "removed {}; the data in {} is untouched",
+                file.name,
+                file.data_dir.display()
+            );
+        }
+        ServiceCommand::Start => {
+            service::control(&dir(), service::Action::Start)?;
+            println!("started {name}");
+        }
+        ServiceCommand::Stop => {
+            service::control(&dir(), service::Action::Stop)?;
+            println!("stopped {name}");
+        }
+        ServiceCommand::Restart => {
+            service::control(&dir(), service::Action::Restart)?;
+            println!("restarted {name}");
+        }
+        ServiceCommand::Status => println!("{}", service::status(&dir())?),
+    }
+    Ok(())
 }
 
 fn operator(command: Command, config: &ZealotConfig) -> Result<(), String> {
@@ -399,10 +644,18 @@ fn operator(command: Command, config: &ZealotConfig) -> Result<(), String> {
                 }
             }
         }
-        Command::Local(_) | Command::Replica(_) | Command::User(_) => {
+        Command::Local(_) | Command::Replica(_) | Command::User(_) | Command::Service(_) => {
             unreachable!("handled in main")
         }
         Command::Restore(r) => {
+            let _lock = if config.database == "sqlite" {
+                Some(
+                    FolderLock::for_rewrite(&daemon::data_dir_of(&config.db_filename))
+                        .map_err(|e| e.message)?,
+                )
+            } else {
+                None
+            };
             backup::restore(config, &r.bundle, r.force)?;
             output(
                 r.json,
@@ -469,33 +722,77 @@ fn host_name() -> String {
         .unwrap_or_else(|| "laptop".into())
 }
 
-/// Push and pull every few seconds while the hub answers (Design §4
-/// "When"). Offline, each try fails quietly and the next one retries.
-fn start_sync_loop(sync: Arc<zealot_app::services::sync::SyncService>, every_secs: u64) {
+/// The sync loop (Z-E17-013 R12): every `tick_secs` it checks locally what
+/// is pending and asks the schedule whether a push or pull is due. Only
+/// then does it read the hub keys (R4a) and talk to the hub.
+fn start_sync_loop(
+    sync: Arc<zealot_app::services::sync::SyncService>,
+    mut hub: local::HubLoader,
+    tick_secs: u64,
+) {
+    use zealot_app::services::sync::{HubError, SyncError};
+    use zealot_app::services::sync_schedule::{Outcome, Pending, Schedule};
+    let pending_now = |sync: &zealot_app::services::sync::SyncService| {
+        sync.pending().map(|p| Pending {
+            change_sets: p.change_sets,
+            last_edit: p.last_edit,
+        })
+    };
     tokio::spawn(async move {
-        let mut timer = tokio::time::interval(std::time::Duration::from_secs(every_secs.max(1)));
+        let mut timer = tokio::time::interval(std::time::Duration::from_secs(tick_secs.max(1)));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut schedule = Schedule::new();
         let mut was_ok = true;
         loop {
             timer.tick().await;
-            let result = tokio::task::block_in_place(|| sync.sync_configured());
-            match result {
-                Ok(report) => {
-                    if !was_ok {
-                        tracing::info!("sync with the hub works again");
-                    }
-                    if report.pushed + report.pulled > 0 {
-                        tracing::info!(?report, "synced");
-                    }
-                    was_ok = true;
-                }
+            let now = chrono::Utc::now().timestamp_millis();
+            let pending = match tokio::task::block_in_place(|| pending_now(&sync)) {
+                Ok(p) => p,
                 Err(err) => {
-                    if was_ok {
-                        tracing::warn!(error = %err, "sync with the hub failed; retrying");
-                    }
-                    was_ok = false;
+                    tracing::error!(%err, "can't read pending changes");
+                    continue;
                 }
+            };
+            if sync.take_pull_request() {
+                schedule.request_pull();
             }
+            if let Some(run) = schedule.tick(now, pending) {
+                let outcome = if !tokio::task::block_in_place(|| hub.refresh(&sync)) {
+                    Outcome::Failed
+                } else {
+                    match tokio::task::block_in_place(|| sync.sync_scheduled(run.push)) {
+                        Ok(report) => {
+                            if !was_ok {
+                                tracing::info!("sync with the hub works again");
+                            }
+                            if report.pushed + report.pulled > 0 {
+                                tracing::info!(?report, "synced");
+                            }
+                            was_ok = true;
+                            Outcome::Ok {
+                                moved: report.pushed + report.pulled > 0,
+                            }
+                        }
+                        Err(err) => {
+                            if was_ok {
+                                tracing::warn!(error = %err, "sync with the hub failed; backing off");
+                            }
+                            was_ok = false;
+                            match err {
+                                SyncError::Hub(HubError::Unauthorized(_)) => Outcome::Unauthorized,
+                                _ => Outcome::Failed,
+                            }
+                        }
+                    }
+                };
+                schedule.record(now, run, pending, outcome);
+            }
+            let pending = tokio::task::block_in_place(|| pending_now(&sync)).unwrap_or(pending);
+            sync.set_schedule(
+                schedule.next_at(pending),
+                schedule.backoff_secs(),
+                schedule.auth_failed(),
+            );
         }
     });
 }

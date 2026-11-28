@@ -478,6 +478,7 @@ async fn viewer_is_rejected(engine: Engine, repos: ZealotRepos) {
             ChangeOptions {
                 account_id: guest.account_id,
                 device: Some(DEVICE.into()),
+                client: None,
                 edited_at: None,
                 record: true,
             },
@@ -573,6 +574,7 @@ async fn hub_checks_pushes(engine: Engine, repos: ZealotRepos) {
         edited_at: 1,
         base_seq: Some(0),
         hub_seq: None,
+        client: None,
     };
     let cs = |account_id: i64, revisions: Vec<WireRevision>| WireChangeSet {
         change_set_id: 9,
@@ -685,6 +687,61 @@ both!(
     hub_checks_pushes,
     hub_checks_pushes_on_sqlite,
     hub_checks_pushes_on_postgres_hub
+);
+
+/// Z-E17-013 R8: the client that made an edit travels with it, replica to
+/// hub and hub to replica; `device` stays the key's device.
+async fn client_travels(engine: Engine, repos: ZealotRepos) {
+    use zealot_app::change_set::with_request;
+    let note = add_item(&svc(&repos), "Client note", &[]);
+    let other = add_item(&svc(&repos), "Client other", &[]);
+    let p = pair(engine, repos).await;
+    let me = account();
+
+    with_request(Some("mcp: claude-code".into()), async {
+        edit(&p.replica, note, None, Some("from an agent"), &me)
+    })
+    .await;
+    with_request(Some("web".into()), async {
+        edit(&p.hub, other, Some("renamed in the browser"), None, &me)
+    })
+    .await;
+    // Unlabelled writes record no client.
+    edit(&p.replica, note, Some("renamed, no label"), None, &me);
+
+    let local = revisions(&p.replica, note);
+    let by_agent = local
+        .iter()
+        .find(|r| r.field == "content" && r.before.is_some())
+        .unwrap();
+    assert_eq!(by_agent.client.as_deref(), Some("mcp: claude-code"));
+
+    p.sync();
+    let on_hub = revisions(&p.hub, note);
+    let agent = on_hub
+        .iter()
+        .find(|r| r.field == "content" && r.after == Some(json!("from an agent")))
+        .unwrap();
+    assert_eq!(agent.client.as_deref(), Some("mcp: claude-code"));
+    assert_eq!(agent.device.as_deref(), Some(DEVICE));
+    let unlabelled = on_hub
+        .iter()
+        .find(|r| r.field == "title" && r.after == Some(json!("renamed, no label")))
+        .unwrap();
+    assert_eq!(unlabelled.client, None);
+
+    let pulled = revisions(&p.replica, other);
+    let web = pulled
+        .iter()
+        .find(|r| r.field == "title" && r.after == Some(json!("renamed in the browser")))
+        .unwrap();
+    assert_eq!(web.client.as_deref(), Some("web"));
+}
+
+both!(
+    client_travels,
+    client_travels_on_sqlite,
+    client_travels_on_postgres_hub
 );
 
 // ----- Z-E17-007: bootstrap, members, leases, scopes -----

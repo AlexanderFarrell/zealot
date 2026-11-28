@@ -1,4 +1,7 @@
-import { SetApiKey, setDesktopMode } from '@websoil/engine';
+import { SetApiKey, SetClientLabel, setDesktopMode } from '@websoil/engine';
+
+// History shows edits made here as `desktop` (Z-E17-013 R8).
+SetClientLabel('desktop');
 import type { DesktopMode } from '@websoil/engine';
 import ZealotAPI from '@zealot/api';
 import { AuthAPI } from '@zealot/api/src/auth';

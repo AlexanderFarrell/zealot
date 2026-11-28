@@ -77,6 +77,9 @@ pub struct ChangeMeta {
     pub account_id: Id,
     pub device: Option<String>,
     pub rule_id: Option<Id>,
+    /// The client that made the change (`cli`, `mcp: claude-code`...), from
+    /// the request's `X-Zealot-Client` header (Z-E17-013 R8).
+    pub client: Option<String>,
     /// Milliseconds since the Unix epoch.
     pub edited_at: i64,
     /// Whether these revisions may fold into the user's open editing
@@ -117,6 +120,8 @@ pub struct Revision {
     /// The hub's number for this revision once accepted; on the hub, set as
     /// soon as it's recorded.
     pub hub_seq: Option<i64>,
+    /// The client that made it (Z-E17-013 R8).
+    pub client: Option<String>,
 }
 
 /// A revision stored as given rather than diffed from a change set: one a
@@ -137,6 +142,7 @@ pub struct StoredRevision {
     pub state: RevisionState,
     pub base_seq: Option<i64>,
     pub hub_seq: Option<i64>,
+    pub client: Option<String>,
 }
 
 /// Where a revision stands in sync.
@@ -166,6 +172,14 @@ impl RevisionState {
 /// Fields never folded into an open revision: a create or a delete is its
 /// own step in history.
 pub const LIFECYCLE_FIELDS: [&str; 2] = ["created", "deleted"];
+
+/// What a replica has waiting to push.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PendingSummary {
+    pub change_sets: i64,
+    /// The latest pending save, epoch milliseconds.
+    pub last_edit: Option<i64>,
+}
 
 pub trait RevisionRepo: Debug + Send + Sync {
     /// Open the change set's transaction on this thread, or join the open one.
@@ -257,6 +271,18 @@ pub trait RevisionRepo: Debug + Send + Sync {
 
     /// Pending revisions, oldest change set first: what a replica pushes.
     fn list_pending(&self) -> Result<Vec<Revision>, RepoError>;
+
+    /// How much is waiting to push: the number of pending change sets and
+    /// the latest pending save (epoch ms). Cheap; the daemon asks often.
+    fn pending_summary(&self) -> Result<PendingSummary, RepoError> {
+        let pending = self.list_pending()?;
+        let mut sets: Vec<i64> = pending.iter().map(|r| r.change_set_id).collect();
+        sets.dedup();
+        Ok(PendingSummary {
+            change_sets: sets.len() as i64,
+            last_edit: pending.iter().map(|r| r.edited_at).max(),
+        })
+    }
 
     /// Lost and rejected revisions in these scopes, newest first: the
     /// Conflicts view.

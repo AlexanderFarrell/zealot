@@ -12,6 +12,6 @@ pub mod types;
 
 pub use config::{Config, Profile, ResolvedConnection};
 pub use error::{ApiError, ConfigError};
-pub use http::ZealotClient;
+pub use http::{ZealotClient, is_loopback_url};
 pub use reqwest::Method;
 pub use reqwest::StatusCode;

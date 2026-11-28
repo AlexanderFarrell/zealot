@@ -3,8 +3,8 @@
 Sync v2, step 2 (Z-E17-007). The server binary also runs as this machine's
 daemon: SQLite in one data folder, listening on `127.0.0.1` only. Every client
 on the machine (the desktop app, the CLI, the TUI, MCP, agents) talks to it;
-only the daemon talks to a hub. The desktop app starts and stops it itself
-(Settings → Local server); this page is the same thing by hand.
+only the daemon talks to a hub. It runs all the time as a per-user service
+(below), started at login.
 
 ## Data folder
 
@@ -18,11 +18,105 @@ Inside: `zealot.db`, `media/`, `backups/`, and on a replica `replica.json`
 media"). Pass `--data-dir` to use another folder and `--port` for another port
 (default `8457`).
 
+## The service
+
+```bash
+zealot-server service install     # install or update, then (re)start
+zealot-server service status      # installed? running? pid, port, last exit
+zealot-server service start | stop | restart
+zealot-server service uninstall   # stop and remove; the data stays
+```
+
+`install` writes a systemd user unit on Linux
+(`~/.config/systemd/user/zealot.service`) or a LaunchAgent on macOS
+(`~/Library/LaunchAgents/com.zealot.server.zealot.plist`). The service starts
+at login, restarts after a crash, and runs `zealot-server local` from the
+binary that ran `install`, by absolute path. To upgrade, replace that file and
+run `service restart`. `install` needs a set-up folder (`local init` or
+`replica init` first) and writes `service.json` into it (name, port, binary,
+manager) for the desktop app and `service status`.
+
+`install` also connects this machine's clients, unless `--no-clients` is given:
+
+- It makes a local token labelled `local` for the folder's person (the
+  replica's first user, or the person who owns the notebook; `--username`
+  picks another). A re-install replaces it.
+- The desktop app's copy goes where it looks: the keychain entry "Zealot local
+  token" for the folder (`local-token` with `ZEALOT_TOKEN_STORE=file`).
+- The CLI's config (`~/.config/zealot/config.toml`, mode 0600) gets a `local`
+  profile for `http://127.0.0.1:<port>`, as the default. A default that
+  pointed at a hub is renamed `hub` (or `--hub-profile NAME` when `hub` is
+  taken), and its `journal_item` is copied. Other profiles are untouched.
+  The CLI, TUI and MCP all use this profile (see `docs/mcp.md`).
+- Another service name (such as `zealot-dev`) gets a profile of its own name
+  and leaves the default alone.
+
+Every write records the client that made it, from the `X-Zealot-Client`
+header: `cli`, `tui`, `desktop`, `mobile`, `web` (the hub's own UI) or `mcp:
+<harness>`. History shows it beside the device, on the device and on the hub.
+Writes without the header and rule writes record none.
+
+`--name`, `--data-dir` and `--port` run another folder as its own service.
+The default is `zealot` on port 8457 in the folder above. Zealot Dev is
+`--name zealot-dev`, port 8458, in its `zealot-dev` folder. Any other name
+needs a `--port`.
+
+### One daemon per folder
+
+The daemon takes an exclusive OS lock on `daemon.lock` before it touches the
+database, and holds it until it exits; the OS frees it on any exit, a crash
+included. Then it backs up, migrates, binds its port, and writes
+`daemon.json` (pid, port, version, start time). `daemon.json` is for reading;
+the lock is the truth.
+
+The port is fixed. A second daemon on the folder, or a taken port, exits with
+code **78** and says why (`zealot is already running for <folder> (pid N,
+port P)`, or `port P is taken`). The services never restart on 78: systemd has
+`RestartPreventExitStatus=78`; launchd can't skip one code, so a daemon run by
+launchd exits 0 there instead, and `KeepAlive` restarts only after a failure.
+`service status` shows the reason either way.
+
+| While the daemon runs | Commands |
+| --- | --- |
+| Refused (they rewrite the database): `stop the daemon first: zealot-server service stop` | `local init`, `local join`, `replica init`, `replica repoint`, `replica promote`, `user set-password --data-dir`, `restore` (SQLite) |
+| Allowed | `replica status`, `replica token`, `backup create` |
+| Allowed, picked up before the next sync | `replica add-key`, `replica keep-all-media` |
+
+The daemon starts even when it can't read its hub keys (the keychain is locked
+at login, say). It serves local clients, `/sync/status` reports `hub keys
+unavailable`, and it tries the keys again before each sync.
+
+### Logs and version
+
+The daemon writes `logs/server.log` in its folder, rotated at 10 MB keeping 3
+files (`RUST_LOG` sets the level; the default is `info`). On macOS, anything
+printed before logging starts goes to `logs/service.out.log`; on Linux, to the
+journal (`journalctl --user -u zealot`).
+
+`zealot-server --version` and `GET /health/version` give the version with the
+git commit, e.g. `0.1.0+61ca3fc6f3`. `GET /health` stays a plain `ok`.
+
+### Other systems
+
+FreeBSD, a different Linux init, and the like: run this as your user, from
+your init system's user services or at login:
+
+```bash
+/absolute/path/to/zealot-server local --data-dir <folder> --port 8457
+```
+
+A service for it should run as the user (the keychain and data folder are
+theirs), restart after a crash or an unclean exit but **not** after exit code
+78, and keep `ZEALOT_SERVICE=<name>` in the environment so a deliberate stop
+is recorded for `service status`. Logs go to `<folder>/logs/server.log`.
+Windows support is planned (Z283).
+
 ## Standalone
 
 ```bash
-zealot-server local                      # serve on 127.0.0.1:8457
 zealot-server local init --username me   # first run: a local user and their notebook
+zealot-server service install            # serve on 127.0.0.1:8457 from now on
+zealot-server local                      # or serve in this terminal instead
 ```
 
 `local init` prints a local token. Without a hub the daemon is the scope's
@@ -32,7 +126,7 @@ runner: rules fire here.
 
 ```bash
 zealot-server replica init --hub https://zealot.example --username alexander --device laptop
-zealot-server local
+zealot-server service install
 ```
 
 `replica init` needs an empty data folder. It signs in to the hub (the password
@@ -41,10 +135,22 @@ keychain, takes an ID lease, moves this install's system types and kinds out of
 the way of the hub's IDs, and installs a snapshot of every scope you belong to:
 its users, rows, and the hub sequence to pull from. It prints a local token.
 
-While serving, the daemon renews its lease when it runs low, pushes and pulls
-every `ZEALOT_SYNC_SECONDS` (default 5), and keeps going offline with no time
-limit. `GET /sync/status` shows the last sync; a revoked key shows as a `401`
-there and local work carries on.
+While serving, the daemon renews its lease when it runs low and keeps going
+offline with no time limit. It syncs on a schedule (Z-E17-013 R12):
+
+- **Push** once local work has been quiet for 30 seconds, and no later than 2
+  minutes after it was first pending. A save folds into its open revision only
+  while that is unpushed, so a writing session becomes a few revisions.
+- **Pull** with every push; every 5 seconds while anything changed in the last
+  2 minutes, either way; every 60 seconds when quiet.
+- **Back off** after a failure from 5 seconds, doubling up to 5 minutes. A
+  success or a local edit resets it, except after the hub refused the key.
+
+It checks locally what is pending every `ZEALOT_SYNC_SECONDS` (default 2); only
+a due push or pull talks to the hub. `GET /sync/status` shows the last sync,
+`pending` change sets, `next_sync_at`, `backoff_secs`, `hub_reachable`,
+`keys_available`, `auth_failed` (a revoked key, `401`) and the hub `requests`
+made since start, by kind. Local work carries on either way.
 
 | Command | Does |
 | --- | --- |
@@ -61,8 +167,8 @@ would prompt: keys then sit in `hub-keys.json` (mode 0600) beside the database.
 
 ## Join a hub (standalone → replica)
 
-A notebook used alone can join a hub later (Spec R19a, S6). Stop the daemon,
-then:
+A notebook used alone can join a hub later (Spec R19a, S6). Stop the daemon
+(`zealot-server service stop`), then:
 
 ```bash
 zealot-server local join --hub https://zealot.example --username friend --device laptop

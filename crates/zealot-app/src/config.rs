@@ -36,7 +36,7 @@ impl ZealotConfig {
 
             port: get_env_int("PORT", 8456),
             host: get_env("HOST", "0.0.0.0"),
-            sync_interval_secs: get_env("ZEALOT_SYNC_SECONDS", "5").parse().unwrap_or(5),
+            sync_interval_secs: get_env("ZEALOT_SYNC_SECONDS", "2").parse().unwrap_or(2),
             backup_enabled: get_env("BACKUP_ENABLED", "false").parse().unwrap_or(false),
             backup_path: get_env("BACKUP_PATH", "./backups"),
             backup_schedule: get_env("BACKUP_SCHEDULE", "0 2 * * *"),
