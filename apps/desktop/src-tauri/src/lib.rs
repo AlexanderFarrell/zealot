@@ -315,7 +315,18 @@ fn local_server_setup(
         },
         other => return Err(format!("unknown setup {other:?}")),
     };
-    server.setup(&local_dir(&app), setup)
+    let (name, port) = local_server::service_for(&app.config().identifier);
+    server.setup(&local_dir(&app), (&name, port), setup)
+}
+
+/// Install the service for a folder that's set up but has none (R10).
+#[tauri::command(async)]
+fn local_server_install(
+    app: tauri::AppHandle,
+    server: tauri::State<'_, local_server::LocalServer>,
+) -> Result<(), String> {
+    let (name, port) = local_server::service_for(&app.config().identifier);
+    server.install(&local_dir(&app), (&name, port))
 }
 
 #[tauri::command(async)]
@@ -327,8 +338,11 @@ fn local_server_start(
 }
 
 #[tauri::command(async)]
-fn local_server_stop(server: tauri::State<'_, local_server::LocalServer>) {
-    server.stop();
+fn local_server_stop(
+    app: tauri::AppHandle,
+    server: tauri::State<'_, local_server::LocalServer>,
+) -> Result<(), String> {
+    server.stop(&local_dir(&app))
 }
 
 #[tauri::command(async)]
@@ -366,6 +380,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             local_server_info,
             local_server_setup,
+            local_server_install,
             local_server_start,
             local_server_stop,
             local_server_restart,
@@ -401,13 +416,9 @@ pub fn run() {
     builder
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app, event| {
-            // The local server lives as long as the app.
-            if let tauri::RunEvent::Exit = event {
-                use tauri::Manager;
-                app.state::<local_server::LocalServer>().stop();
-            }
-        });
+        // The local server is this machine's service: quitting the app
+        // leaves it running (Z-E17-013 R10).
+        .run(|_app, _event| {});
 }
 
 #[cfg(test)]

@@ -51,40 +51,72 @@ and create a task called "Review Q3 metrics" due this Friday.
 - A running Zealot instance (see [Quickstart](./quickstart.md))
 - A Zealot API key — generate one in the Zealot web UI under **Settings → API Keys**, or via the HTTP API (`POST /auth/api-key`)
 
-### Environment variables
+### Which server it talks to
 
-| Variable | Default | Required | Purpose |
-|---|---|---|---|
-| `ZEALOT_API_KEY` | — | **Yes** | API key sent as the `X-API-Key` header on every request |
-| `ZEALOT_URL` | `http://localhost:7377` | No | Base URL of your Zealot API server |
-| `MCP_MODE` | `stdio` | No | Transport mode: `stdio` or `http` |
-| `MCP_PORT` | `3100` | No | Listening port when `MCP_MODE=http` |
+On your own machine, MCP talks to the local daemon like every other client
+(`docs/local-mode.md`). `zealot-server service install` writes a `local`
+profile into the CLI's config file (`~/.config/zealot/config.toml`) and makes
+it the default, so MCP needs no URL or key at all. It resolves its connection
+exactly as the CLI does:
 
-All variables can also be passed as CLI flags (`--api-key`, `--url`, `--mode`, `--port`).
+1. `ZEALOT_URL` and `ZEALOT_API_KEY` (or `--url`, `--api-key`) win, even over
+   `--profile`. The hosted HTTP mode uses these.
+2. Then `--profile NAME` or `ZEALOT_PROFILE` (`--profile hub` reaches the hub
+   on purpose).
+3. Then the config's default profile.
 
-### Stdio mode — Claude Desktop
+There is no built-in server URL: with nothing to resolve it stops with `no
+Zealot profile: run zealot-server service install`. `journal_item` comes from
+the profile; `ZEALOT_JOURNAL_ITEM` overrides it. If the profile points at the
+local daemon and it isn't running, tools fail with `the local Zealot daemon
+isn't running: zealot-server service start`.
 
-Stdio mode connects the MCP server to Claude Desktop via stdin/stdout. The server binary must be available on your `PATH` or referenced by absolute path.
+Edits made through MCP show in history as `mcp: <client>`, the name the
+harness gives in the MCP handshake (`mcp: claude-code`, `mcp: codex`...).
 
-Add the following to your Claude Desktop configuration file (`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS, `%APPDATA%\Claude\claude_desktop_config.json` on Windows):
+| Variable | Default | Purpose |
+|---|---|---|
+| `ZEALOT_URL` | the profile's | Base URL of the Zealot API server |
+| `ZEALOT_API_KEY` | the profile's | API key sent as `X-API-Key` |
+| `ZEALOT_PROFILE` | the default profile | Profile in the config file |
+| `ZEALOT_JOURNAL_ITEM` | the profile's `journal_item` | Target of `add_journal_entry` |
+| `MCP_MODE` | `stdio` | Transport mode: `stdio` or `http` |
+| `MCP_PORT` | `3100` | Listening port when `MCP_MODE=http` |
+
+All variables can also be passed as CLI flags (`--url`, `--api-key`,
+`--profile`, `--journal-item`, `--mode`, `--port`).
+
+### Stdio mode — Claude Desktop, Claude Code, Codex, OpenCode
+
+The server binary must be on your `PATH` or referenced by absolute path. With
+the local daemon set up, the entry needs no environment at all. Claude Desktop
+(`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS):
 
 ```json
 {
   "mcpServers": {
     "zealot": {
-      "command": "zealot-mcp",
-      "env": {
-        "ZEALOT_URL": "http://localhost:7377",
-        "ZEALOT_API_KEY": "your-api-key-here"
-      }
+      "command": "zealot-mcp"
     }
   }
 }
 ```
 
-Restart Claude Desktop after saving. You should see "zealot" appear in the MCP servers list.
+Claude Code: `claude mcp add zealot -- zealot-mcp`. Codex
+(`~/.codex/config.toml`):
 
-If you built the server from source, replace `"zealot-mcp"` with the absolute path to the binary, e.g. `"/home/you/projects/zealot/target/release/zealot-mcp"`.
+```toml
+[mcp_servers.zealot]
+command = "zealot-mcp"
+```
+
+Remove any `ZEALOT_URL` and `ZEALOT_API_KEY` from older entries: they win
+over the profile and would send the harness straight to the hub. To reach a
+server without a profile, set both in `env` as before.
+
+Restart the harness after saving. If you built the server from source, use
+the absolute path to the binary, e.g.
+`"/home/you/projects/zealot/target/release/zealot-mcp"`.
 
 ### HTTP mode — Docker Compose
 

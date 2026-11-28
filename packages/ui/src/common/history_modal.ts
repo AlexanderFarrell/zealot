@@ -129,7 +129,12 @@ export class HistoryModal extends HTMLElement {
             who.textContent = entry.username ?? 'unknown';
             const when = document.createElement('span');
             when.className = 'tool-muted';
-            when.textContent = formatWhen(entry.edited_at) + (entry.rule_id != null ? ` · rule #${entry.rule_id}` : '');
+            when.textContent = [
+                formatWhen(entry.edited_at),
+                entry.rule_id != null ? `rule #${entry.rule_id}` : '',
+                entry.device ? `on ${entry.device}` : '',
+                entry.client ? `via ${entry.client}` : '',
+            ].filter(Boolean).join(' · ');
             head.append(who, when);
             block.appendChild(head);
 

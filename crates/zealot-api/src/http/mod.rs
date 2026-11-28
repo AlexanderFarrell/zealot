@@ -5,6 +5,7 @@ mod auth;
 mod comment;
 pub mod common;
 mod health;
+pub use health::set_build;
 mod history;
 mod item;
 mod item_type;
@@ -26,15 +27,19 @@ use tracing::Level;
 use zealot_app::{app::AppState, config::ZealotConfig};
 
 pub async fn run_http(state: AppState, config: ZealotConfig) -> Result<(), String> {
-    let router = build_router(state);
     let address = config.get_host_port();
     let listener = tokio::net::TcpListener::bind(address.clone())
         .await
         .map_err(|e| format!("Failed to listen at {}: {}", &address, e))?;
+    serve(listener, state).await
+}
 
-    axum::serve(listener, router)
+/// Serve on a port already bound: the local daemon binds it itself, after
+/// migrations and before it writes `daemon.json` (Z-E17-013 R4).
+pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> Result<(), String> {
+    axum::serve(listener, build_router(state))
         .await
-        .map_err(|_e| format!("Http server failed to listen"))
+        .map_err(|e| format!("Http server failed: {e}"))
 }
 
 fn build_router(state: AppState) -> Router {
@@ -52,6 +57,7 @@ fn build_router(state: AppState) -> Router {
             HeaderName::from_static("content-type"),
             HeaderName::from_static("x-api-key"),
             HeaderName::from_static("x-csrf-token"),
+            HeaderName::from_static("x-zealot-client"),
         ])
         .allow_credentials(true);
 

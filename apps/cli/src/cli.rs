@@ -11,7 +11,7 @@ use crate::args::{DateArg, ItemRef, TimeRange};
 #[derive(Parser)]
 #[command(
     name = "zealot",
-    version,
+    version = crate::VERSION,
     about = "Zealot from your terminal — wiki, planner, and habits at speed",
     propagate_version = true
 )]

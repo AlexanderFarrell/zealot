@@ -48,7 +48,7 @@ impl Ctx {
         let draft_identity = draft_identity(&server_url, &api_key);
 
         Ok(Self {
-            client: ZealotClient::new(server_url, api_key),
+            client: ZealotClient::new(server_url, api_key).with_client("cli"),
             draft_identity,
             config,
             config_path,

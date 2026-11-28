@@ -34,6 +34,9 @@ pub struct WireRevision {
     pub base_seq: Option<i64>,
     /// The hub's number for it, once accepted.
     pub hub_seq: Option<i64>,
+    /// The client that made it (Z-E17-013 R8). Older peers send none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -216,6 +219,7 @@ pub fn to_wire(rev: &Revision, names: &SystemNames) -> Result<WireRevision, Wire
         edited_at: rev.edited_at,
         base_seq: rev.base_seq,
         hub_seq: rev.hub_seq,
+        client: rev.client.clone(),
     })
 }
 
@@ -420,6 +424,7 @@ mod tests {
             session_open: false,
             base_seq: Some(4),
             hub_seq: None,
+            client: Some("cli".into()),
         }
     }
 

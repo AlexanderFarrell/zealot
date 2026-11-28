@@ -54,6 +54,19 @@ export interface SyncStatus {
     last_error: string | null;
     last_report: SyncReport | null;
     ids_left: number | null;
+    /** The local daemon's state (Z-E17-013 R14); absent on older servers. */
+    version?: string;
+    data_dir?: string | null;
+    hub_reachable?: boolean | null;
+    keys_available?: boolean | null;
+    auth_failed?: boolean;
+    next_sync_at?: number | null;
+    backoff_secs?: number | null;
+    /** Change sets not yet on the hub. */
+    pending?: number;
+    held_users?: number[];
+    /** Hub requests since the daemon started, by kind. */
+    requests?: { push: number; pull: number; lease: number; media: number; other: number };
 }
 
 export class SyncAPI extends BaseAPI {

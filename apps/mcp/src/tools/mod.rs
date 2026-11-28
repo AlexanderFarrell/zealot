@@ -63,7 +63,7 @@ pub struct ZealotServer {
 impl ZealotServer {
     pub fn new(config: &Config) -> Self {
         Self {
-            client: ZealotClient::new(&config.url, &config.api_key),
+            client: ZealotClient::new(config.url(), config.api_key()).with_client("mcp"),
             journal_item: config.journal_item.clone(),
         }
     }
@@ -123,5 +123,47 @@ impl ServerHandler for ZealotServer {
         )
         .with_server_info(Implementation::new("zealot-mcp", env!("CARGO_PKG_VERSION")))
         .with_instructions(SERVER_INSTRUCTIONS)
+    }
+
+    /// Learns which harness is calling (`clientInfo.name`) so its edits show
+    /// as `mcp: <name>` in history (Z-E17-013 R8).
+    async fn initialize(
+        &self,
+        request: rmcp::model::InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::InitializeResult, McpError> {
+        self.client.set_client(mcp_label(&request.client_info.name));
+        if context.peer.peer_info().is_none() {
+            context.peer.set_peer_info(request);
+        }
+        Ok(self.get_info())
+    }
+}
+
+/// `mcp: <name>`, kept to what the server accepts (64 printable characters).
+pub fn mcp_label(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+        .take(59)
+        .collect();
+    let clean = clean.trim();
+    if clean.is_empty() {
+        "mcp".into()
+    } else {
+        format!("mcp: {clean}")
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::mcp_label;
+
+    #[test]
+    fn labels_name_the_harness() {
+        assert_eq!(mcp_label("claude-code"), "mcp: claude-code");
+        assert_eq!(mcp_label(""), "mcp");
+        assert_eq!(mcp_label("ñame"), "mcp: ame");
+        assert!(mcp_label(&"x".repeat(200)).len() <= 64);
     }
 }

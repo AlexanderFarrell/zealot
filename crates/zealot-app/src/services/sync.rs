@@ -106,6 +106,9 @@ pub enum HubError {
     /// The hub answered with an error (revoked key, not a member...).
     #[error("refused: {0}")]
     Refused(String),
+    /// The hub won't take the key: revoked, or not this user's (Epic R22).
+    #[error("key refused: {0}")]
+    Unauthorized(String),
     #[error("unreachable: {0}")]
     Unreachable(String),
 }
@@ -151,6 +154,22 @@ pub struct SyncStatus {
     pub last_ok: Option<i64>,
     pub last_error: Option<String>,
     pub last_report: Option<SyncReport>,
+    /// Whether the last attempt to reach the hub succeeded.
+    pub hub_reachable: Option<bool>,
+    /// Whether the hub keys could be read (Z-E17-013 R4a).
+    pub keys_available: Option<bool>,
+    /// The last failure was the hub refusing the key (Epic R22).
+    pub auth_failed: bool,
+    /// When the next sync is due at the latest, epoch ms.
+    pub next_sync_at: Option<i64>,
+    /// Seconds of backoff in force after failures.
+    pub backoff_secs: Option<u64>,
+    /// Change sets not yet on the hub.
+    pub pending: i64,
+    /// Users whose change sets are held: no hub key here, or refused.
+    pub held_users: Vec<i64>,
+    /// This daemon's data folder.
+    pub data_dir: Option<String>,
 }
 
 /// What one sync did, for the person who ran it.
@@ -186,6 +205,8 @@ pub struct SyncService {
     media: Option<Arc<dyn MediaPort>>,
     /// Download every media file after a sync (Spec R13).
     keep_all_media: std::sync::atomic::AtomicBool,
+    /// Someone asked for a pull now (the hub's nudge, Z-E17-020).
+    pull_requested: std::sync::atomic::AtomicBool,
 }
 
 impl Debug for dyn HubPort {
@@ -230,6 +251,7 @@ impl SyncService {
             running: Mutex::new(()),
             media: None,
             keep_all_media: std::sync::atomic::AtomicBool::new(false),
+            pull_requested: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -612,6 +634,7 @@ impl SyncService {
                 device: Some(device.to_string()),
                 edited_at: Some(edited_at),
                 record: true,
+                client: cs.revisions.first().and_then(|r| r.client.clone()),
             },
             || -> Result<(), SyncError> {
                 for rp in &plan {
@@ -652,6 +675,7 @@ impl SyncService {
                             state: RevisionState::Lost,
                             base_seq: rev.base_seq,
                             hub_seq: None,
+                            client: rev.client.clone(),
                         })
                     })
                     .collect();
@@ -940,6 +964,7 @@ impl SyncService {
                 state: RevisionState::Rejected,
                 base_seq: rev.base_seq,
                 hub_seq: None,
+                client: rev.client.clone(),
             });
         }
         // A scope the hub doesn't have can't hold the revisions.
@@ -958,14 +983,54 @@ impl SyncService {
     /// On a replica: push every pending change set, then pull every scope
     /// this replica holds.
     pub fn sync_now(&self, hub: &dyn HubPort) -> Result<SyncReport, SyncError> {
+        self.sync_with(hub, true)
+    }
+
+    /// Pull every scope, pushing pending change sets first when `push`.
+    fn sync_with(&self, hub: &dyn HubPort, push: bool) -> Result<SyncReport, SyncError> {
         if self.role()? != NodeRole::Replica {
             return Err(SyncError::NotReplica);
         }
         let names = self.system_names()?;
         let mut report = SyncReport::default();
-        self.push_pending(hub, &names, &mut report)?;
+        if push {
+            self.push_pending(hub, &names, &mut report)?;
+        }
         self.pull_all(hub, &names, &mut report)?;
         Ok(report)
+    }
+
+    /// What is waiting to push: cheap enough to ask every tick.
+    pub fn pending(&self) -> Result<crate::repos::revision::PendingSummary, SyncError> {
+        match &self.revisions {
+            Some(revisions) => Ok(revisions.pending_summary()?),
+            None => Ok(Default::default()),
+        }
+    }
+
+    /// Ask the daemon's loop for a pull at once.
+    pub fn request_pull(&self) {
+        self.pull_requested
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether a pull was asked for since the last call.
+    pub fn take_pull_request(&self) -> bool {
+        self.pull_requested
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The loop's plan, for status: next sync, backoff, a refused key.
+    pub fn set_schedule(&self, next_sync_at: i64, backoff_secs: Option<u64>, auth_failed: bool) {
+        let mut status = self.status.lock().expect("status lock");
+        status.next_sync_at = Some(next_sync_at);
+        status.backoff_secs = backoff_secs;
+        status.auth_failed = auth_failed;
+    }
+
+    /// The daemon's data folder, for status.
+    pub fn set_data_dir(&self, dir: &str) {
+        self.status.lock().expect("status lock").data_dir = Some(dir.to_string());
     }
 
     /// Give this replica its hub. The server sets it at start from its
@@ -975,16 +1040,44 @@ impl SyncService {
         let mut status = self.status.lock().expect("status lock");
         status.configured = true;
         status.hub_url = Some(url.to_string());
+        status.keys_available = Some(true);
+    }
+
+    /// This replica has a hub but can't read its keys yet (the keychain is
+    /// locked at login, say). Local clients carry on; the daemon tries the
+    /// keys again before each sync (Z-E17-013 R4a).
+    pub fn set_hub_unavailable(&self, url: &str, reason: &str) {
+        *self.hub.write().expect("hub lock") = None;
+        let mut status = self.status.lock().expect("status lock");
+        status.configured = true;
+        status.hub_url = Some(url.to_string());
+        status.last_error = Some(format!("hub keys unavailable: {reason}"));
+        status.keys_available = Some(false);
     }
 
     pub fn status(&self) -> SyncStatus {
-        self.status.lock().expect("status lock").clone()
+        let mut status = self.status.lock().expect("status lock").clone();
+        if status.configured {
+            status.pending = self.pending().map(|p| p.change_sets).unwrap_or(0);
+        }
+        status.held_users = status
+            .last_report
+            .as_ref()
+            .map(|r| r.held_users.clone())
+            .unwrap_or_default();
+        status
     }
 
     /// Sync with the configured hub: renew the lease when it runs low, push,
     /// pull. Records the outcome in [`SyncService::status`]. One sync runs at
     /// a time; a call while one runs waits for it.
     pub fn sync_configured(&self) -> Result<SyncReport, SyncError> {
+        self.sync_scheduled(true)
+    }
+
+    /// [`SyncService::sync_configured`], pushing only when `push`: the
+    /// daemon's loop pulls more often than it pushes (Z-E17-013 R12).
+    pub fn sync_scheduled(&self, push: bool) -> Result<SyncReport, SyncError> {
         let hub = self
             .hub
             .read()
@@ -998,7 +1091,7 @@ impl SyncService {
         let had_media = self.pending_media()?;
         let result = self
             .renew_lease(hub.as_ref())
-            .and_then(|_| self.sync_now(hub.as_ref()))
+            .and_then(|_| self.sync_with(hub.as_ref(), push))
             .and_then(|report| {
                 if first || had_media {
                     self.send_media(hub.as_ref())?;
@@ -1019,8 +1112,12 @@ impl SyncService {
                 status.last_ok = Some(started);
                 status.last_error = None;
                 status.last_report = Some(report.clone());
+                status.hub_reachable = Some(true);
             }
-            Err(err) => status.last_error = Some(err.to_string()),
+            Err(err) => {
+                status.last_error = Some(err.to_string());
+                status.hub_reachable = Some(false);
+            }
         }
         result
     }
@@ -1112,6 +1209,7 @@ impl SyncService {
                 device: None,
                 edited_at: Some(now_ms()),
                 record: false,
+                client: None,
             },
             || -> Result<(), SyncError> {
                 for (table, row_id, own, _) in &rows {
@@ -1259,6 +1357,7 @@ impl SyncService {
                 state: RevisionState::Pending,
                 base_seq: None,
                 hub_seq: None,
+                client: None,
             };
             if let Some(created) = revs.iter().find(|r| r.field == "created") {
                 out.push(pending("created", None, created.after.clone()));
@@ -1548,6 +1647,7 @@ impl SyncService {
                 state: RevisionState::Lost,
                 base_seq: None,
                 hub_seq: None,
+                client: None,
             }])?;
         }
         Ok(())
@@ -1628,6 +1728,7 @@ impl SyncService {
                     state,
                     base_seq: None,
                     hub_seq: None,
+                    client: rev.client,
                 });
             }
             kept += p.revisions.store(&batch)?.len();
@@ -1692,7 +1793,7 @@ impl SyncService {
     ) -> Result<(), SyncError> {
         let results = match hub.push(account_id, sets) {
             Ok(results) => results,
-            Err(HubError::NoKey(_) | HubError::Refused(_)) => {
+            Err(HubError::NoKey(_) | HubError::Refused(_) | HubError::Unauthorized(_)) => {
                 report.held += sets.len();
                 if !report.held_users.contains(&account_id) {
                     report.held_users.push(account_id);
@@ -1822,6 +1923,7 @@ impl SyncService {
                 device: None,
                 edited_at: Some(now_ms()),
                 record: false,
+                client: None,
             },
             || -> Result<(), SyncError> {
                 for (table, row_id, _, writes) in rows {
@@ -1954,6 +2056,7 @@ impl SyncService {
                     state: RevisionState::Accepted,
                     base_seq: rev.base_seq,
                     hub_seq: rev.hub_seq,
+                    client: rev.client.clone(),
                 });
                 let idx = match rows
                     .iter()
@@ -1988,6 +2091,7 @@ impl SyncService {
                     device: None,
                     edited_at: Some(now_ms()),
                     record: false,
+                    client: None,
                 },
                 || -> Result<(), SyncError> {
                     let mut items = Vec::new();

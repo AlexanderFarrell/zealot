@@ -21,6 +21,8 @@ export interface HistoryEntry {
     account_id: number | null;
     username: string | null;
     device: string | null;
+    /** The client that made it: `cli`, `mcp: claude-code`, `web`, `desktop`... */
+    client?: string | null;
     rule_id: number | null;
     changes: HistoryChange[];
 }

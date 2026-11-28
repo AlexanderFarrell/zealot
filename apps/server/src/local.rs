@@ -13,12 +13,12 @@ use std::{
 };
 
 use zealot_api::hub_client::{self, HttpHub, ReplicaConfig};
+use zealot_app::ports::password::PasswordPort;
 use zealot_app::{
     config::ZealotConfig,
     ports::{ZealotPorts, events::NoopEventPort, rule_runner::NoopRuleRunner},
     services::{ZealotServices, sync::HubPort},
 };
-use zealot_app::ports::password::PasswordPort;
 use zealot_domain::account::KeyIssue;
 use zealot_infra::{
     ports::{
@@ -63,9 +63,94 @@ pub fn replica_config(config: &ZealotConfig) -> Result<Option<(PathBuf, ReplicaC
     Ok(ReplicaConfig::load(&path)?.map(|c| (path, c)))
 }
 
+/// Gives the sync service its hub, and keeps it current (Z-E17-013 R4a).
+/// The daemon starts even when the hub keys can't be read (the keychain is
+/// locked at login, say): local clients carry on, and the keys are tried
+/// again before each sync. `replica add-key` and `replica keep-all-media`
+/// rewrite `replica.json`, so a change to it reloads the hub too.
+pub struct HubLoader {
+    path: PathBuf,
+    seen: Option<std::time::SystemTime>,
+    /// The last load read every key it could (no keychain error).
+    complete: bool,
+    /// Keys were unavailable last time, for logging the change once.
+    unavailable: bool,
+}
+
+impl HubLoader {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            seen: None,
+            complete: false,
+            unavailable: false,
+        }
+    }
+
+    /// Before each sync: (re)load the hub when needed. Whether a sync can run.
+    pub fn refresh(&mut self, sync: &zealot_app::services::sync::SyncService) -> bool {
+        let mtime = std::fs::metadata(&self.path)
+            .and_then(|m| m.modified())
+            .ok();
+        if self.complete && mtime == self.seen {
+            return true;
+        }
+        self.seen = mtime;
+        self.complete = false;
+        let replica = match ReplicaConfig::load(&self.path) {
+            Ok(Some(r)) => r,
+            Ok(None) => return false,
+            Err(err) => {
+                tracing::warn!(%err, "can't read the replica config");
+                return false;
+            }
+        };
+        sync.set_keep_all_media(replica.keep_all_media);
+        let mut keys = Vec::new();
+        let mut error = None;
+        match replica.keys(&self.path) {
+            Ok(store) => {
+                for user in &replica.users {
+                    match store.get(user.account_id) {
+                        Ok(Some(key)) => keys.push((user.account_id, key)),
+                        Ok(None) => tracing::warn!(
+                            user = %user.username,
+                            "no hub key stored for this user; their edits stay pending"
+                        ),
+                        Err(err) => error = Some(err),
+                    }
+                }
+            }
+            Err(err) => error = Some(err),
+        }
+        if keys.is_empty() {
+            let reason = error.unwrap_or_else(|| "no hub key is stored".into());
+            if !self.unavailable {
+                tracing::warn!(%reason, "hub keys unavailable; serving locally and retrying before each sync");
+            }
+            self.unavailable = true;
+            sync.set_hub_unavailable(&replica.hub_url, &reason);
+            return false;
+        }
+        match HttpHub::new(&replica.hub_url, keys) {
+            Ok(hub) => sync.set_hub(&replica.hub_url, Arc::new(hub)),
+            Err(err) => {
+                sync.set_hub_unavailable(&replica.hub_url, &err);
+                return false;
+            }
+        }
+        if self.unavailable {
+            tracing::info!("hub keys read; syncing");
+        }
+        self.unavailable = false;
+        self.complete = error.is_none();
+        true
+    }
+}
+
 /// Services on the database, without rules or events: for the setup
 /// commands, which don't serve.
-async fn services(config: &ZealotConfig) -> Result<ZealotServices, String> {
+pub(crate) async fn services(config: &ZealotConfig) -> Result<ZealotServices, String> {
     let repos = get_repo_from_config(config)
         .await
         .map_err(|e| format!("Failed to open the database: {e}"))?;
@@ -250,14 +335,14 @@ pub fn status(config: &ZealotConfig) -> Result<(), String> {
     Ok(())
 }
 
-/// Turn "keep all media" on or off for this device. The daemon reads it at
-/// start.
+/// Turn "keep all media" on or off for this device. A running daemon picks
+/// it up before its next sync.
 pub fn keep_all_media(config: &ZealotConfig, keep: bool) -> Result<(), String> {
     let (path, mut replica) = replica_config(config)?.ok_or("this server is not a replica")?;
     replica.keep_all_media = keep;
     replica.save(&path)?;
     println!(
-        "keep all media: {}; restart the daemon to apply",
+        "keep all media: {}; a running daemon picks it up on its next sync",
         if keep { "on" } else { "off" }
     );
     Ok(())
@@ -438,7 +523,7 @@ pub async fn join(config: &ZealotConfig, args: Join) -> Result<(), String> {
 
 /// The local person who joins: the one named, or the person who owns a
 /// scope here when there is just one.
-fn local_person(
+pub(crate) fn local_person(
     services: &ZealotServices,
     named: Option<&str>,
 ) -> Result<zealot_domain::account::Account, String> {
@@ -533,7 +618,8 @@ pub async fn promote(config: &ZealotConfig, username: &str) -> Result<(), String
         .get_account_by_username(username)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("no user {username:?} here"))?;
-    let missing = tokio::task::block_in_place(|| services.sync.missing_media(&account)).map_err(|e| e.to_string())?;
+    let missing = tokio::task::block_in_place(|| services.sync.missing_media(&account))
+        .map_err(|e| e.to_string())?;
     if !missing.is_empty() {
         println!(
             "warning: {} media file(s) were never downloaded here and are not on this copy; \
@@ -562,7 +648,11 @@ pub async fn promote(config: &ZealotConfig, username: &str) -> Result<(), String
 /// what it pulled from the dead hub that the new hub lacks, then sync.
 pub async fn repoint(config: &ZealotConfig, hub_url: &str) -> Result<(), String> {
     let (path, mut replica) = replica_config(config)?.ok_or("this server is not a replica")?;
-    let person = replica.users.first().cloned().ok_or("this replica has no user")?;
+    let person = replica
+        .users
+        .first()
+        .cloned()
+        .ok_or("this replica has no user")?;
     let password = match std::env::var("ZEALOT_HUB_PASSWORD") {
         Ok(p) if !p.is_empty() => p,
         _ => rpassword::prompt_password(format!("Password for {} on {hub_url}: ", person.username))
@@ -579,28 +669,37 @@ pub async fn repoint(config: &ZealotConfig, hub_url: &str) -> Result<(), String>
     let hub = HttpHub::new(hub_url, vec![(account_id, key.clone())])?;
     let services = services(config).await?;
     let account = zealot_domain::common::id::Id::try_from(account_id).map_err(|e| e.to_string())?;
-    let report = tokio::task::block_in_place(|| services.sync.repoint(&hub, &account, &replica.device))
-        .map_err(|e| e.to_string())?;
+    let report =
+        tokio::task::block_in_place(|| services.sync.repoint(&hub, &account, &replica.device))
+            .map_err(|e| e.to_string())?;
 
     let old_store = replica.keys(&path)?;
     for user in &replica.users {
         old_store.remove(user.account_id)?;
     }
-    let others: Vec<String> = replica.users.iter().skip(1).map(|u| u.username.clone()).collect();
+    let others: Vec<String> = replica
+        .users
+        .iter()
+        .skip(1)
+        .map(|u| u.username.clone())
+        .collect();
     replica.hub_url = hub_url.trim_end_matches('/').to_string();
     replica.users.truncate(1);
     replica.keys(&path)?.set(account_id, &key)?;
     replica.save(&path)?;
 
     services.sync.set_hub(&replica.hub_url, Arc::new(hub));
-    let sync = tokio::task::block_in_place(|| services.sync.sync_configured()).map_err(|e| e.to_string())?;
+    let sync = tokio::task::block_in_place(|| services.sync.sync_configured())
+        .map_err(|e| e.to_string())?;
     println!(
         "now a replica of {}: claimed {} ID range(s), re-sent {} row(s) the new hub lacked, \
          pushed {}, pulled {}",
         replica.hub_url, report.claimed, report.resent_rows, sync.pushed, sync.pulled
     );
     for name in others {
-        println!("{name} needs a new key from the new hub: replica add-key --username {name} --key <key>");
+        println!(
+            "{name} needs a new key from the new hub: replica add-key --username {name} --key <key>"
+        );
     }
     Ok(())
 }

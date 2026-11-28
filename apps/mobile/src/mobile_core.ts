@@ -1,4 +1,7 @@
-import { SetApiKey } from '@websoil/engine';
+import { SetApiKey, SetClientLabel } from '@websoil/engine';
+
+// History shows edits made here as `mobile` (Z-E17-013 R8).
+SetClientLabel('mobile');
 import ZealotAPI from '@zealot/api';
 import { AuthAPI } from '@zealot/api/src/auth';
 import { ItemAPI } from '@zealot/api/src/item';

@@ -29,6 +29,7 @@ pub mod rule;
 pub mod scope;
 pub mod statistic;
 pub mod sync;
+pub mod sync_schedule;
 pub mod time_block;
 pub mod view;
 

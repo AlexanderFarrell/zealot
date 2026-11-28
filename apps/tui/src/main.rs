@@ -40,7 +40,7 @@ fn connect() -> Result<(ZealotClient, String, Option<String>)> {
         None => resolved.server_url.clone(),
     };
     Ok((
-        ZealotClient::new(resolved.server_url.clone(), resolved.api_key.clone()),
+        ZealotClient::new(resolved.server_url.clone(), resolved.api_key.clone()).with_client("tui"),
         label,
         journal_item,
     ))

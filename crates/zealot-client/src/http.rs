@@ -12,11 +12,62 @@ pub struct Download {
     pub filename: Option<String>,
 }
 
+/// Whether `url` points at this machine: `localhost`, `127.0.0.0/8` or `[::1]`.
+pub fn is_loopback_url(url: &str) -> bool {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(authority);
+    let host = if let Some(v6) = host.strip_prefix('[') {
+        v6.split(']').next().unwrap_or("")
+    } else {
+        host.split(':').next().unwrap_or("")
+    };
+    let host = host.to_ascii_lowercase();
+    host == "localhost"
+        || host == "::1"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+#[cfg(test)]
+mod loopback_tests {
+    use super::is_loopback_url;
+
+    #[test]
+    fn loopback_urls() {
+        for url in [
+            "http://127.0.0.1:8457",
+            "http://localhost:8457/api",
+            "http://[::1]:8457",
+            "http://127.0.0.2",
+            "LOCALHOST",
+        ] {
+            assert!(is_loopback_url(url), "{url}");
+        }
+        for url in [
+            "https://zealot.example.net/api",
+            "http://10.0.0.1:8456",
+            "http://localhost.example.com",
+            "http://user@zealot.example",
+        ] {
+            assert!(!is_loopback_url(url), "{url}");
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct ZealotClient {
     inner: Client,
     base_url: String,
     api_key: String,
+    /// Sent as `X-Zealot-Client` so history shows which client made each
+    /// edit (Z-E17-013 R8). Shared by clones: MCP learns its label from the
+    /// handshake after the client is built.
+    client_label: std::sync::Arc<std::sync::RwLock<Option<String>>>,
 }
 
 impl ZealotClient {
@@ -25,11 +76,45 @@ impl ZealotClient {
             inner: Client::new(),
             base_url: base_url.into().trim_end_matches('/').to_string(),
             api_key: api_key.into(),
+            client_label: Default::default(),
         }
+    }
+
+    /// Label this client's requests (`cli`, `tui`, `mcp: claude-code`).
+    pub fn with_client(self, label: impl Into<String>) -> Self {
+        self.set_client(label);
+        self
+    }
+
+    /// Change the label, for this client and its clones.
+    pub fn set_client(&self, label: impl Into<String>) {
+        *self.client_label.write().expect("client label lock") = Some(label.into());
+    }
+
+    /// Send a request. A daemon on this machine that doesn't answer gets a
+    /// message saying so, never a silent fallback (Z-E17-013 R9).
+    async fn send(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response, ApiError> {
+        request.send().await.map_err(|e| {
+            if e.is_connect() && self.is_local() {
+                ApiError::DaemonDown
+            } else {
+                ApiError::Request(e)
+            }
+        })
+    }
+
+    pub fn client_label(&self) -> Option<String> {
+        self.client_label.read().expect("client label lock").clone()
     }
 
     pub fn base_url(&self) -> &str {
         &self.base_url
+    }
+
+    /// Whether this client talks to a daemon on this machine (a loopback
+    /// URL) rather than a server elsewhere.
+    pub fn is_local(&self) -> bool {
+        is_loopback_url(&self.base_url)
     }
 
     fn url(&self, path: &str) -> String {
@@ -37,13 +122,18 @@ impl ZealotClient {
     }
 
     fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
-        self.inner
+        let request = self
+            .inner
             .request(method, self.url(path))
-            .header("X-API-Key", &self.api_key)
+            .header("X-API-Key", &self.api_key);
+        match self.client_label() {
+            Some(label) => request.header("X-Zealot-Client", label),
+            None => request,
+        }
     }
 
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, ApiError> {
-        let resp = self.request(Method::GET, path).send().await?;
+        let resp = self.send(self.request(Method::GET, path)).await?;
         self.parse(resp).await
     }
 
@@ -52,7 +142,9 @@ impl ZealotClient {
         path: &str,
         body: &B,
     ) -> Result<T, ApiError> {
-        let resp = self.request(Method::POST, path).json(body).send().await?;
+        let resp = self
+            .send(self.request(Method::POST, path).json(body))
+            .await?;
         self.parse(resp).await
     }
 
@@ -61,7 +153,9 @@ impl ZealotClient {
         path: &str,
         body: &B,
     ) -> Result<T, ApiError> {
-        let resp = self.request(Method::PATCH, path).json(body).send().await?;
+        let resp = self
+            .send(self.request(Method::PATCH, path).json(body))
+            .await?;
         self.parse(resp).await
     }
 
@@ -70,7 +164,9 @@ impl ZealotClient {
         path: &str,
         body: &B,
     ) -> Result<T, ApiError> {
-        let resp = self.request(Method::PUT, path).json(body).send().await?;
+        let resp = self
+            .send(self.request(Method::PUT, path).json(body))
+            .await?;
         self.parse(resp).await
     }
 
@@ -79,14 +175,16 @@ impl ZealotClient {
         path: &str,
         body: &B,
     ) -> Result<(), ApiError> {
-        let resp = self.request(Method::POST, path).json(body).send().await?;
+        let resp = self
+            .send(self.request(Method::POST, path).json(body))
+            .await?;
         Self::check_status(resp).await
     }
 
     /// POST with no request body and no meaningful response (e.g. rebuild-links
     /// returns JSON we may ignore, assign_type returns a bare status).
     pub async fn post_empty(&self, path: &str) -> Result<(), ApiError> {
-        let resp = self.request(Method::POST, path).send().await?;
+        let resp = self.send(self.request(Method::POST, path)).await?;
         Self::check_status(resp).await
     }
 
@@ -95,7 +193,9 @@ impl ZealotClient {
         path: &str,
         body: &B,
     ) -> Result<(), ApiError> {
-        let resp = self.request(Method::PUT, path).json(body).send().await?;
+        let resp = self
+            .send(self.request(Method::PUT, path).json(body))
+            .await?;
         Self::check_status(resp).await
     }
 
@@ -104,19 +204,21 @@ impl ZealotClient {
         path: &str,
         body: &B,
     ) -> Result<(), ApiError> {
-        let resp = self.request(Method::PATCH, path).json(body).send().await?;
+        let resp = self
+            .send(self.request(Method::PATCH, path).json(body))
+            .await?;
         Self::check_status(resp).await
     }
 
     pub async fn delete(&self, path: &str) -> Result<(), ApiError> {
-        let resp = self.request(Method::DELETE, path).send().await?;
+        let resp = self.send(self.request(Method::DELETE, path)).await?;
         Self::check_status(resp).await
     }
 
     /// Download raw bytes (media files, exports). Captures Content-Type and the
     /// Content-Disposition filename when the server suggests one.
     pub async fn get_bytes(&self, path: &str) -> Result<Download, ApiError> {
-        let resp = self.request(Method::GET, path).send().await?;
+        let resp = self.send(self.request(Method::GET, path)).await?;
         let status = resp.status();
         if status == StatusCode::NOT_FOUND {
             return Err(ApiError::NotFound);
@@ -173,7 +275,7 @@ impl ZealotClient {
         if let Some(body) = body {
             req = req.json(&body);
         }
-        let resp = req.send().await?;
+        let resp = self.send(req).await?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         Ok((status, text))

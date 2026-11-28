@@ -51,9 +51,45 @@ pub async fn csrf_middleware(
 }
 
 /// Gives each request a slot for its device, so the change sets it opens
-/// record the device of the key it came with (Spec R20a).
+/// record the device of the key it came with (Spec R20a), and records the
+/// client it names in `X-Zealot-Client` (Z-E17-013 R8).
 pub async fn request_device_scope(req: Request<Body>, next: Next) -> Response {
-    zealot_app::change_set::with_request_device(next.run(req)).await
+    let client = client_label(req.headers());
+    zealot_app::change_set::with_request(client, next.run(req)).await
+}
+
+/// The `X-Zealot-Client` label: `cli`, `tui`, `desktop`, `web`, or
+/// `mcp: <name>`. Up to 64 printable characters; anything else is ignored.
+pub fn client_label(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get("x-zealot-client")?.to_str().ok()?.trim();
+    let ok = !value.is_empty()
+        && value.len() <= 64
+        && value.chars().all(|c| c.is_ascii_graphic() || c == ' ');
+    ok.then(|| value.to_string())
+}
+
+#[cfg(test)]
+mod client_label_tests {
+    use super::*;
+
+    fn label(value: &str) -> Option<String> {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-zealot-client", value.parse().unwrap());
+        client_label(&headers)
+    }
+
+    #[test]
+    fn labels_are_short_printable_text() {
+        assert_eq!(
+            label("mcp: claude-code").as_deref(),
+            Some("mcp: claude-code")
+        );
+        assert_eq!(label("  cli ").as_deref(), Some("cli"));
+        assert_eq!(label(""), None);
+        assert_eq!(label(&"x".repeat(65)), None);
+        assert_eq!(label("tab\there"), None);
+        assert_eq!(client_label(&HeaderMap::new()), None);
+    }
 }
 
 pub async fn auth_middleware<B>(State(state): State<AppState>, mut req: Request<B>) -> Request<B> {

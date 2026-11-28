@@ -120,9 +120,28 @@ export class ConnectionSetupScreen extends BaseElement<ConnectionSetupData> {
             return;
         }
         if (info.initialized) {
-            panel.innerHTML = `${folder}<button type="button" id="local_start">Start local Zealot</button>`;
+            // Set up already: start the service, or install it first (R10).
+            const installed = info.status !== 'not_installed';
+            const note = info.message
+                ? `<p style="white-space: pre-wrap;">${escapeHtml(info.message)}</p>`
+                : '';
+            panel.innerHTML = `${folder}${note}<button type="button" id="local_start">${installed ? 'Start local Zealot' : 'Set up the service and start'}</button>`;
             panel.querySelector<HTMLButtonElement>('#local_start')!.addEventListener('click', (e) => {
-                void this.startLocal(e.currentTarget as HTMLButtonElement, errorEl);
+                const button = e.currentTarget as HTMLButtonElement;
+                if (installed) {
+                    void this.startLocal(button, errorEl);
+                    return;
+                }
+                button.disabled = true;
+                button.textContent = 'Setting up the service…';
+                LocalServer.install().then(
+                    () => this.startLocal(button, errorEl),
+                    (err) => {
+                        this.showError(errorEl, errorText(err));
+                        button.disabled = false;
+                        button.textContent = 'Set up the service and start';
+                    },
+                );
             });
             return;
         }

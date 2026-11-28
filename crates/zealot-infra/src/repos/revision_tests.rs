@@ -885,6 +885,36 @@ async fn editing_sessions(engine: Engine, repos: ZealotRepos) {
     assert!(created.iter().all(|r| r.account_id == Some(id(1)) && r.rule_id.is_none()));
 }
 
+/// The daemon's cheap check of unpushed work (Z-E17-013) agrees with the
+/// full list of pending revisions.
+async fn pending_summary_matches_the_list(engine: Engine, repos: ZealotRepos) {
+    let svc = services(repos.clone(), Arc::new(RecordingEvents::default()));
+    let a = add_item(&svc, "Pending A", &[]);
+    let b = add_item(&svc, "Pending B", &[]);
+    save(&svc, a, "a1");
+    save(&svc, b, "b1");
+    let from_list = |repos: &ZealotRepos| {
+        let pending = repos.revision.list_pending().unwrap();
+        let mut sets: Vec<i64> = pending.iter().map(|r| r.change_set_id).collect();
+        sets.sort();
+        sets.dedup();
+        (sets.len() as i64, pending.iter().map(|r| r.edited_at).max())
+    };
+    let none = repos.revision.pending_summary().unwrap();
+    assert_eq!((none.change_sets, none.last_edit), from_list(&repos));
+    // This test database is a hub, whose revisions are accepted at once;
+    // mark some pending as a replica's would be.
+    engine.exec(&format!(
+        "UPDATE revision SET state = 'pending' WHERE row_id IN ({}, {})",
+        i64::from(a),
+        i64::from(b)
+    ));
+    let summary = repos.revision.pending_summary().unwrap();
+    assert!(summary.change_sets >= 2, "{summary:?}");
+    assert_eq!((summary.change_sets, summary.last_edit), from_list(&repos));
+    engine.exec("UPDATE revision SET state = 'accepted' WHERE state = 'pending'");
+}
+
 /// A failed write leaves nothing behind: not its rows, not its revisions,
 /// and no events.
 async fn failed_write_rolls_back(engine: Engine, repos: ZealotRepos) {
@@ -985,6 +1015,12 @@ async fn editing_sessions_on_sqlite() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn pending_summary_on_sqlite() {
+    let (engine, repos) = sqlite().await;
+    pending_summary_matches_the_list(engine, repos).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn failed_write_rolls_back_on_sqlite() {
     let (engine, repos) = sqlite().await;
     failed_write_rolls_back(engine, repos).await;
@@ -997,5 +1033,6 @@ async fn revisions_on_postgres() {
     guard_every_write(engine.clone(), repos.clone()).await;
     soft_delete_hides_children(engine.clone(), repos.clone()).await;
     editing_sessions(engine.clone(), repos.clone()).await;
+    pending_summary_matches_the_list(engine.clone(), repos.clone()).await;
     failed_write_rolls_back(engine, repos).await;
 }

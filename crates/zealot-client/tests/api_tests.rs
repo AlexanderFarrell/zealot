@@ -267,3 +267,42 @@ async fn export_captures_disposition_filename() {
     assert_eq!(download.filename.as_deref(), Some("Note.pdf"));
     assert_eq!(download.bytes, b"%PDF");
 }
+
+/// Z-E17-013 R9: a local daemon that isn't running is named as such.
+#[tokio::test]
+async fn a_stopped_local_daemon_says_so() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let client = zealot_client::ZealotClient::new(format!("http://127.0.0.1:{port}"), "k");
+    let err = client.whoami().await.unwrap_err();
+    assert!(
+        matches!(err, zealot_client::ApiError::DaemonDown),
+        "{err:?}"
+    );
+    assert_eq!(
+        err.to_string(),
+        "the local Zealot daemon isn't running: zealot-server service start"
+    );
+}
+
+/// Z-E17-013 R8: requests name their client.
+#[tokio::test]
+async fn requests_carry_the_client_label() {
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{header, method, path},
+    };
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/sync/status"))
+        .and(header("x-zealot-client", "cli"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = zealot_client::ZealotClient::new(server.uri(), "k").with_client("cli");
+    client.sync_status().await.unwrap();
+}

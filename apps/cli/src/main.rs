@@ -1,3 +1,7 @@
+/// The CLI's version with the git commit, compared with the daemon's
+/// (Z-E17-013 R11; a stopgap until Z282).
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("ZEALOT_GIT_COMMIT"));
+
 mod args;
 mod cli;
 mod commands;

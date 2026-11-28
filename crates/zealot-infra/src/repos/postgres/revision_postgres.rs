@@ -4,8 +4,8 @@ use serde_json::Value;
 use zealot_app::repos::{
     common::RepoError,
     revision::{
-        ChangeMeta, LIFECYCLE_FIELDS, Revision, RevisionDraft, RevisionRepo, RevisionState,
-        RowSnapshot, StoredRevision, SyncTable,
+        ChangeMeta, LIFECYCLE_FIELDS, PendingSummary, Revision, RevisionDraft, RevisionRepo,
+        RevisionState, RowSnapshot, StoredRevision, SyncTable,
     },
 };
 use zealot_domain::common::id::Id;
@@ -36,46 +36,49 @@ fn block<T>(f: impl std::future::Future<Output = Result<T, RepoError>>) -> Resul
     tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(f))
 }
 
-type RevisionRow = (
-    i64,
-    i64,
-    i64,
-    String,
-    i64,
-    String,
-    Option<String>,
-    Option<String>,
-    Option<i64>,
-    Option<String>,
-    Option<i64>,
-    i64,
-    String,
-    bool,
-    Option<i64>,
-    Option<i64>,
-);
+#[derive(sqlx::FromRow)]
+struct RevisionRow {
+    revision_id: i64,
+    change_set_id: i64,
+    scope_id: i64,
+    tbl: String,
+    row_id: i64,
+    field: String,
+    value_before: Option<String>,
+    value_after: Option<String>,
+    account_id: Option<i64>,
+    device: Option<String>,
+    rule_id: Option<i64>,
+    edited_at: i64,
+    state: String,
+    session_open: bool,
+    base_seq: Option<i64>,
+    hub_seq: Option<i64>,
+    client: Option<String>,
+}
 
-const REVISION_COLUMNS: &str = "revision_id, change_set_id, scope_id, tbl, row_id, field, value_before, value_after, account_id, device, rule_id, edited_at, state, session_open, base_seq, hub_seq";
+const REVISION_COLUMNS: &str = "revision_id, change_set_id, scope_id, tbl, row_id, field, value_before, value_after, account_id, device, rule_id, edited_at, state, session_open, base_seq, hub_seq, client";
 
 fn to_revision(row: RevisionRow) -> Result<Revision, RepoError> {
     let parse = |text: Option<String>| text.as_deref().map(parse_json).transpose();
     Ok(Revision {
-        revision_id: row.0,
-        change_set_id: row.1,
-        scope_id: to_id(row.2)?,
-        table: row.3,
-        row_id: row.4,
-        field: row.5,
-        before: parse(row.6)?,
-        after: parse(row.7)?,
-        account_id: row.8.map(to_id).transpose()?,
-        device: row.9,
-        rule_id: row.10,
-        edited_at: row.11,
-        state: row.12,
-        session_open: row.13,
-        base_seq: row.14,
-        hub_seq: row.15,
+        revision_id: row.revision_id,
+        change_set_id: row.change_set_id,
+        scope_id: to_id(row.scope_id)?,
+        table: row.tbl,
+        row_id: row.row_id,
+        field: row.field,
+        before: parse(row.value_before)?,
+        after: parse(row.value_after)?,
+        account_id: row.account_id.map(to_id).transpose()?,
+        device: row.device,
+        rule_id: row.rule_id,
+        edited_at: row.edited_at,
+        state: row.state,
+        session_open: row.session_open,
+        base_seq: row.base_seq,
+        hub_seq: row.hub_seq,
+        client: row.client,
     })
 }
 
@@ -253,7 +256,8 @@ impl RevisionRepo for RevisionPostgresRepo {
                          WHERE revision_id = (SELECT MAX(revision_id) FROM revision WHERE tbl = $1 AND row_id = $2 AND field = $3)
                            AND session_open AND state = $9
                            AND account_id = $4 AND device IS NOT DISTINCT FROM $5 AND rule_id IS NOT DISTINCT FROM $6
-                           AND $7 - edited_at < $8",
+                           AND $7 - edited_at < $8
+                           AND client IS NOT DISTINCT FROM $10",
                     )
                     .bind(table)
                     .bind(row_id)
@@ -264,6 +268,7 @@ impl RevisionRepo for RevisionPostgresRepo {
                     .bind(meta.edited_at)
                     .bind(session_idle_ms)
                     .bind(local_state)
+                    .bind(&meta.client)
                     .fetch_optional(&self.pool)
                     .await?;
                     if let Some((revision_id, before)) = open {
@@ -293,8 +298,8 @@ impl RevisionRepo for RevisionPostgresRepo {
                 }
                 let hub_seq = if hub { Some(self.next_seq(draft.scope_id).await?) } else { None };
                 sqlx::query(
-                    "INSERT INTO revision (change_set_id, scope_id, tbl, row_id, field, value_before, value_after, account_id, device, rule_id, edited_at, session_open, state, base_seq, hub_seq)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
+                    "INSERT INTO revision (change_set_id, scope_id, tbl, row_id, field, value_before, value_after, account_id, device, rule_id, edited_at, session_open, state, base_seq, hub_seq, client)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
                 )
                 .bind(change_set_id)
                 .bind(i64::from(draft.scope_id))
@@ -311,6 +316,7 @@ impl RevisionRepo for RevisionPostgresRepo {
                 .bind(local_state)
                 .bind(base_seq)
                 .bind(hub_seq)
+                .bind(&meta.client)
                 .execute(&self.pool)
                 .await?;
             }
@@ -509,8 +515,8 @@ impl RevisionRepo for RevisionPostgresRepo {
                     None => None,
                 };
                 let id: i64 = sqlx::query_scalar(
-                    "INSERT INTO revision (change_set_id, scope_id, tbl, row_id, field, value_before, value_after, account_id, device, rule_id, edited_at, session_open, state, base_seq, hub_seq)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, false, $12, $13, $14) RETURNING revision_id",
+                    "INSERT INTO revision (change_set_id, scope_id, tbl, row_id, field, value_before, value_after, account_id, device, rule_id, edited_at, session_open, state, base_seq, hub_seq, client)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, false, $12, $13, $14, $15) RETURNING revision_id",
                 )
                 .bind(change_set_id)
                 .bind(i64::from(rev.scope_id))
@@ -526,6 +532,7 @@ impl RevisionRepo for RevisionPostgresRepo {
                 .bind(rev.state.as_str())
                 .bind(rev.base_seq)
                 .bind(rev.hub_seq)
+                .bind(&rev.client)
                 .fetch_one(&self.pool)
                 .await?;
                 ids.push(id);
@@ -574,6 +581,20 @@ impl RevisionRepo for RevisionPostgresRepo {
             .fetch_all(&self.pool)
             .await?;
             rows.into_iter().map(to_revision).collect()
+        })
+    }
+
+    fn pending_summary(&self) -> Result<PendingSummary, RepoError> {
+        block(async {
+            let (change_sets, last_edit): (i64, Option<i64>) = sqlx::query_as(
+                "SELECT COUNT(DISTINCT change_set_id), MAX(edited_at) FROM revision WHERE state = 'pending'",
+            )
+            .fetch_one(&self.pool)
+            .await?;
+            Ok(PendingSummary {
+                change_sets,
+                last_edit,
+            })
         })
     }
 
