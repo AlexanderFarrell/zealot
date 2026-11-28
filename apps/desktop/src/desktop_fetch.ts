@@ -2,7 +2,20 @@ import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
 import { getServerUrl } from './desktop_core';
 
 const API_KEY_STORAGE_KEY = 'zealot_apiKey';
+const API_PATH_PREFIX = '/api';
 const MEDIA_PATH_PREFIX = '/api/media/';
+
+/**
+ * The UI calls the API at relative `/api/...` paths. Resolve one against the
+ * configured server URL, which is the API's base: `https://host/api` behind
+ * the hub's proxy, `http://127.0.0.1:8457` for the local server, which serves
+ * its routes at the root. Joining onto the origin instead sent every local
+ * request to `/api/...` and a 404.
+ */
+export function resolveApiPath(path: string, serverUrl: string): string {
+    const rest = path.startsWith(API_PATH_PREFIX) ? path.slice(API_PATH_PREFIX.length) : path;
+    return serverUrl.replace(/\/+$/, '') + rest;
+}
 
 /**
  * Images are loaded by the WebView itself, so they do not pass through the
@@ -33,7 +46,7 @@ function installMediaImageResolver(): void {
             const mediaPath = src.startsWith('tauri://localhost')
                 ? src.slice('tauri://localhost'.length)
                 : src;
-            const url = new URL(mediaPath, serverUrl).href;
+            const url = resolveApiPath(mediaPath, serverUrl);
             const response = await tauriFetch(url, {
                 headers: { 'X-Api-Key': apiKey },
             });
@@ -89,8 +102,7 @@ export function installFetchOverride(): void {
         if (url.startsWith('tauri://localhost/api/')) {
             const serverUrl = getServerUrl();
             if (serverUrl) {
-                const serverOrigin = new URL(serverUrl).origin;
-                url = serverOrigin + url.slice('tauri://localhost'.length);
+                url = resolveApiPath(url.slice('tauri://localhost'.length), serverUrl);
             }
         }
 
