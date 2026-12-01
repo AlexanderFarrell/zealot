@@ -152,11 +152,25 @@ a due push or pull talks to the hub. `GET /sync/status` shows the last sync,
 `keys_available`, `auth_failed` (a revoked key, `401`) and the hub `requests`
 made since start, by kind. Local work carries on either way.
 
+**Pause Sync** (Z-E17-024) stops every request to the hub (push, pull,
+lease, media, and the hub's nudge) for every user on the device, agents
+included. Local work carries on and queues as `pending`. It is kept in
+`replica.json` (`sync_paused`), survives restarts, and stays on until turned
+off; turning it off syncs at once with any backoff cleared. "Sync now" while
+paused answers `409 sync is paused`. Turn it on or off by clicking the sync
+slot in the desktop status bar, with the Pause Sync switch beside "Sync now"
+in Settings → Conflicts (the only place on the phone), with
+`POST /sync/pause` and `POST /sync/resume`, or with `replica pause-sync`; a
+running daemon picks up the CLI change within a tick. `GET /sync/status`
+shows `paused`. On the phone, paused also skips the pull on returning to the
+screen and the push on leaving it.
+
 | Command | Does |
 | --- | --- |
 | `replica token --username U [--device D]` | a new local token for a user of this database |
 | `replica add-key --username codex --key K` | keep an agent's hub key, issued on the hub for this device, so its edits push under its own key (Spec R20a) |
 | `replica status` | the hub, device, and which users have a key |
+| `replica pause-sync on\|off` | Pause Sync: no hub traffic at all until turned off (see below) |
 | `replica keep-all-media on\|off` | fetch every media file after each sync, or only on first open (default) |
 | `replica promote --username U` | make this replica's data the hub, after the hub is lost |
 | `replica repoint --hub URL` | move this replica to a promoted hub |

@@ -19,7 +19,7 @@ use zealot_app::{
     },
     services::{
         ZealotServices,
-        sync::{HubError, HubPort, SyncReport},
+        sync::{HubError, HubPort, SyncError, SyncReport},
     },
     sync::{
         ChangeSetOutcome, PullPage, PushResult, ScopeSnapshot, WireChangeSet, WireRevision,
@@ -663,6 +663,75 @@ macro_rules! both {
     };
 }
 
+/// Records what "Pause Sync" saved.
+#[derive(Default)]
+struct SavedPause(std::sync::Mutex<Vec<bool>>);
+
+impl zealot_app::services::sync::PauseStore for SavedPause {
+    fn save(&self, paused: bool) -> Result<(), String> {
+        self.0.lock().unwrap().push(paused);
+        Ok(())
+    }
+}
+
+/// Z-E17-024: paused, nothing reaches the hub (push, pull, media); local
+/// work carries on and goes up on resume.
+async fn pause_stops_hub_traffic(engine: Engine, repos: ZealotRepos) {
+    let note = add_item(&svc(&repos), "Note", &[]);
+    let root = media_dir();
+    let p = pair_with(engine, repos, Some(&root)).await;
+    let me = account();
+    p.replica.sync.set_hub("local", Arc::new(p.link.clone()));
+    p.hub
+        .media
+        .upload("photos", "a.png", b"hub bytes".to_vec(), &me)
+        .unwrap();
+    p.replica.sync.sync_configured().unwrap();
+
+    let saved = Arc::new(SavedPause::default());
+    p.replica.sync.set_pause_store(saved.clone());
+    p.replica.sync.set_paused(true).unwrap();
+    assert!(p.replica.sync.status().paused);
+
+    edit(&p.replica, note, None, Some("Written while paused."), &me);
+    edit(&p.hub, note, Some("Hub title"), None, &me);
+    assert!(matches!(
+        p.replica.sync.sync_configured(),
+        Err(SyncError::Paused)
+    ));
+    assert_ne!(content(&p.hub, note), "Written while paused.");
+    assert_ne!(title(&p.replica, note), "Hub title");
+    assert_eq!(file_bytes(&p.replica, "photos/a.png"), None);
+    assert!(!on_disk(&root, "replica", "photos/a.png"));
+    assert_eq!(p.replica.sync.status().pending, 1);
+
+    p.replica.sync.set_paused(false).unwrap();
+    assert_eq!(*saved.0.lock().unwrap(), vec![true, false]);
+    assert!(!p.replica.sync.status().paused);
+    p.replica.sync.sync_configured().unwrap();
+    assert_eq!(content(&p.hub, note), "Written while paused.");
+    assert_eq!(title(&p.replica, note), "Hub title");
+    assert_eq!(
+        file_bytes(&p.replica, "photos/a.png").as_deref(),
+        Some(&b"hub bytes"[..])
+    );
+}
+
+/// A hub has nothing to pause.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hub_cannot_pause() {
+    let (_engine, repos) = sqlite_empty().await;
+    assert!(matches!(
+        svc(&repos).sync.set_paused(true),
+        Err(SyncError::NotReplica)
+    ));
+}
+
+both!(
+    pause_stops_hub_traffic,
+    pause_stops_hub_traffic_on_sqlite,
+    pause_stops_hub_traffic_on_postgres_hub
+);
 both!(
     offline_round_trip,
     offline_round_trip_on_sqlite,

@@ -186,6 +186,12 @@ enum ReplicaCommand {
         #[arg(value_parser = ["on", "off"])]
         setting: String,
     },
+    /// Pause Sync (on): no hub traffic at all until turned off. Local work
+    /// carries on and pushes on resume.
+    PauseSync {
+        #[arg(value_parser = ["on", "off"])]
+        setting: String,
+    },
     /// The hub is lost: make this replica's data the new hub. Run it on a
     /// copy of the data folder on the new server. Sets USERNAME's password
     /// (ZEALOT_HUB_PASSWORD or a prompt).
@@ -333,6 +339,9 @@ async fn run(cli: Cli) -> Result<(), Exit> {
                 ReplicaCommand::Status => local::status(&config),
                 ReplicaCommand::KeepAllMedia { setting } => {
                     local::keep_all_media(&config, setting == "on")
+                }
+                ReplicaCommand::PauseSync { setting } => {
+                    local::pause_sync(&config, setting == "on")
                 }
                 ReplicaCommand::Promote { username } => {
                     let _lock = FolderLock::for_rewrite(&dir)?;

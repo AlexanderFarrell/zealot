@@ -70,6 +70,8 @@ pub struct Schedule {
     next_pull: i64,
     backoff: Option<Backoff>,
     pull_requested: bool,
+    /// Push whatever is pending on the next tick (resuming sync).
+    push_requested: bool,
 }
 
 impl Schedule {
@@ -81,6 +83,14 @@ impl Schedule {
     /// Ask for a pull on the next tick (the hub's nudge, a person's "sync now").
     pub fn request_pull(&mut self) {
         self.pull_requested = true;
+    }
+
+    /// Sync was resumed: drop any backoff and push and pull on the next
+    /// tick (Z-E17-024).
+    pub fn resume(&mut self) {
+        self.backoff = None;
+        self.pull_requested = true;
+        self.push_requested = true;
     }
 
     /// Seconds of backoff in force, if any.
@@ -144,7 +154,8 @@ impl Schedule {
             let push = self.push_due_at(pending).is_some_and(|at| now >= at);
             return Some(Run { push });
         }
-        let push = self.push_due_at(pending).is_some_and(|at| now >= at);
+        let push = (self.push_requested && pending.change_sets > 0)
+            || self.push_due_at(pending).is_some_and(|at| now >= at);
         if push || now >= self.next_pull || self.pull_requested {
             return Some(Run { push });
         }
@@ -154,6 +165,7 @@ impl Schedule {
     /// Called after each run with how it went.
     pub fn record(&mut self, now: i64, run: Run, pending: Pending, outcome: Outcome) {
         self.pull_requested = false;
+        self.push_requested = false;
         if run.push {
             self.last_push = Some((now, pending.last_edit));
         }
@@ -402,6 +414,26 @@ mod tests {
         sim.schedule.request_pull();
         sim.step();
         assert_eq!(sim.pulls.len(), before + 1);
+    }
+
+    #[test]
+    fn resuming_pushes_and_pulls_at_once_without_backoff() {
+        let mut sim = Sim::new();
+        sim.online = false;
+        sim.run_for(20 * 60);
+        assert_eq!(sim.schedule.backoff_secs(), Some(300));
+        sim.online = true;
+        sim.save();
+        sim.step();
+        let pushes = sim.pushes.len();
+        sim.schedule.resume();
+        sim.step();
+        assert_eq!(
+            sim.pushes.len(),
+            pushes + 1,
+            "the edit goes on the first tick"
+        );
+        assert_eq!(sim.schedule.backoff_secs(), None);
     }
 
     #[test]

@@ -83,6 +83,7 @@ pub async fn init_replica(
         key_store: setup.key_store,
         users: Vec::new(),
         keep_all_media: false,
+        sync_paused: false,
     };
     replica.add_user(account_id, &setup.username);
     let store = replica.keys(&path)?;

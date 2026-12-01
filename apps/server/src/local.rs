@@ -161,6 +161,7 @@ pub fn status(config: &ZealotConfig) -> Result<(), String> {
     println!("device: {}", replica.device);
     println!("keys: {}", replica.key_store);
     println!("keep all media: {}", replica.keep_all_media);
+    println!("sync paused: {}", replica.sync_paused);
     for user in &replica.users {
         let has = store.get(user.account_id)?.is_some();
         println!(
@@ -182,6 +183,23 @@ pub fn keep_all_media(config: &ZealotConfig, keep: bool) -> Result<(), String> {
     println!(
         "keep all media: {}; a running daemon picks it up on its next sync",
         if keep { "on" } else { "off" }
+    );
+    Ok(())
+}
+
+/// "Pause Sync" on or off for this device (Z-E17-024). A running daemon
+/// picks it up within a tick; resuming syncs at once.
+pub fn pause_sync(config: &ZealotConfig, paused: bool) -> Result<(), String> {
+    let (path, mut replica) = replica_config(config)?.ok_or("this server is not a replica")?;
+    replica.sync_paused = paused;
+    replica.save(&path)?;
+    println!(
+        "sync paused: {}",
+        if paused {
+            "on; nothing talks to the hub until it is turned off"
+        } else {
+            "off; a running daemon syncs now"
+        }
     );
     Ok(())
 }
@@ -331,6 +349,7 @@ pub async fn join(config: &ZealotConfig, args: Join) -> Result<(), String> {
         key_store: args.key_store,
         users: Vec::new(),
         keep_all_media: false,
+        sync_paused: false,
     };
     replica.add_user(account_id, &args.username);
     replica.keys(&path)?.set(account_id, &key)?;

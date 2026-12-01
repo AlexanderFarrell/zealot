@@ -65,6 +65,8 @@ export interface SyncStatus {
     /** Change sets not yet on the hub. */
     pending?: number;
     held_users?: number[];
+    /** "Pause Sync" is on: nothing talks to the hub (Z-E17-024). */
+    paused?: boolean;
     /** Hub requests since the daemon started, by kind. */
     requests?: { push: number; pull: number; lease: number; media: number; other: number };
 }
@@ -84,6 +86,16 @@ export class SyncAPI extends BaseAPI {
     /** On a replica: push pending changes to the hub, then pull. */
     async Run(): Promise<SyncReport> {
         return await post_json(`${this.baseUrl}/sync/run`, {}) as SyncReport;
+    }
+
+    /** On a replica: Pause Sync. Nothing talks to the hub until resumed. */
+    async Pause(): Promise<void> {
+        await post_json(`${this.baseUrl}/sync/pause`, {});
+    }
+
+    /** On a replica: resume sync; it syncs at once. */
+    async Resume(): Promise<void> {
+        await post_json(`${this.baseUrl}/sync/resume`, {});
     }
 
     /** This server's role and IDs left. */

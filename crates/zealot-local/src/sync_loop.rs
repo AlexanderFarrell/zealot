@@ -25,8 +25,25 @@ pub fn start_sync_loop(
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut schedule = Schedule::new();
         let mut was_ok = true;
+        hub.attach(&sync);
+        let mut was_paused = false;
         loop {
             timer.tick().await;
+            tokio::task::block_in_place(|| hub.refresh_paused(&sync));
+            // Paused (Z-E17-024): nothing talks to the hub, nudges included.
+            if sync.is_paused() {
+                if !was_paused {
+                    tracing::info!("sync paused");
+                }
+                was_paused = true;
+                sync.take_pull_request();
+                continue;
+            }
+            if was_paused {
+                tracing::info!("sync resumed");
+                was_paused = false;
+                schedule.resume();
+            }
             let now = chrono::Utc::now().timestamp_millis();
             let pending = match tokio::task::block_in_place(|| pending_now(&sync)) {
                 Ok(p) => p,

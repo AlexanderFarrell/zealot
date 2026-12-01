@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SyncStatus } from '@zealot/api/src/sync';
-import { countText, plural, syncLabel } from './status_bar';
+import { countText, plural, syncLabel, syncTitle } from './status_bar';
 
 describe('countText', () => {
     it('counts words, not markup', () => {
@@ -34,5 +34,17 @@ describe('syncLabel', () => {
         expect(syncLabel({ ...base, pending: 3 })).toBe('3 changes to sync');
         expect(syncLabel(base, 1000 + 5 * 60_000)).toBe('Synced 5 min ago');
         expect(syncLabel(base, 1000 + 10_000)).toBe('Synced just now');
+    });
+
+    it('says when sync is paused, with what waits', () => {
+        expect(syncLabel({ ...base, paused: true })).toBe('Sync paused');
+        expect(syncLabel({ ...base, paused: true, pending: 2 })).toBe('Sync paused · 2 changes to sync');
+        expect(syncLabel({ ...base, paused: true, last_run: 2000, last_error: 'offline' })).toBe('Sync paused');
+    });
+
+    it('tells what a click does', () => {
+        expect(syncTitle(base)).toBe('Click to pause sync');
+        expect(syncTitle({ ...base, paused: true })).toBe('Click to resume sync');
+        expect(syncTitle({ ...base, hub_url: null })).toBe('');
     });
 });

@@ -325,6 +325,76 @@ fn the_daemon_starts_without_hub_keys_and_picks_them_up() {
     });
 }
 
+/// Z-E17-024: a daemon started paused never calls the hub, and
+/// `replica pause-sync off` while it runs starts syncing.
+#[test]
+fn a_paused_daemon_leaves_the_hub_alone_until_resumed() {
+    let home = temp();
+    let data = standalone(&home);
+    let token = run(
+        &home,
+        &[
+            "replica",
+            "--data-dir",
+            data.to_str().unwrap(),
+            "token",
+            "--username",
+            "me",
+        ],
+    );
+    let token = String::from_utf8_lossy(&token.stdout).trim().to_string();
+    std::fs::write(
+        data.join("replica.json"),
+        r#"{"hub_url":"http://127.0.0.1:1","device":"t","key_store":"file",
+            "users":[{"account_id":1,"username":"me"}],"sync_paused":true}"#,
+    )
+    .unwrap();
+    std::fs::write(data.join("hub-keys.json"), r#"{"1":"a-key"}"#).unwrap();
+    let port = free_port();
+    let child = cmd(&home)
+        .env("ZEALOT_SYNC_SECONDS", "1")
+        .args([
+            "local",
+            "--data-dir",
+            data.to_str().unwrap(),
+            "--port",
+            &port.to_string(),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _daemon = Daemon(child);
+    wait_for("daemon.json", || data.join("daemon.json").exists());
+    wait_for("paused", || {
+        get(port, "/sync/status", &token).contains("\"paused\":true")
+    });
+    std::thread::sleep(Duration::from_secs(4));
+    let status = get(port, "/sync/status", &token);
+    assert!(
+        status.contains("\"last_run\":null"),
+        "no sync while paused: {status}"
+    );
+
+    let off = run(
+        &home,
+        &[
+            "replica",
+            "--data-dir",
+            data.to_str().unwrap(),
+            "pause-sync",
+            "off",
+        ],
+    );
+    assert!(off.status.success(), "{}", text(&off));
+    wait_for("a sync after resuming", || {
+        let status = get(port, "/sync/status", &token);
+        status.contains("\"paused\":false") && !status.contains("\"last_run\":null")
+    });
+    let config = std::fs::read_to_string(data.join("replica.json")).unwrap();
+    assert!(config.contains("\"sync_paused\": false"), "{config}");
+}
+
 #[test]
 fn health_reports_the_build() {
     let home = temp();

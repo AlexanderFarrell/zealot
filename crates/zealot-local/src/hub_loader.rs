@@ -17,6 +17,22 @@ pub struct HubLoader {
     complete: bool,
     /// Keys were unavailable last time, for logging the change once.
     unavailable: bool,
+    /// When "Pause Sync" was last read from the config.
+    pause_seen: Option<std::time::SystemTime>,
+}
+
+/// Keeps "Pause Sync" in `replica.json` (Z-E17-024).
+struct ConfigPauseStore {
+    path: PathBuf,
+}
+
+impl zealot_app::services::sync::PauseStore for ConfigPauseStore {
+    fn save(&self, paused: bool) -> Result<(), String> {
+        let mut replica = ReplicaConfig::load(&self.path)?
+            .ok_or_else(|| format!("{} is missing", self.path.display()))?;
+        replica.sync_paused = paused;
+        replica.save(&self.path)
+    }
 }
 
 impl HubLoader {
@@ -26,6 +42,29 @@ impl HubLoader {
             seen: None,
             complete: false,
             unavailable: false,
+            pause_seen: None,
+        }
+    }
+
+    /// Let the sync service keep "Pause Sync" in this config.
+    pub fn attach(&self, sync: &zealot_app::services::sync::SyncService) {
+        sync.set_pause_store(Arc::new(ConfigPauseStore {
+            path: self.path.clone(),
+        }));
+    }
+
+    /// Every tick: take "Pause Sync" from the config when the file changed
+    /// (`replica pause-sync` while the daemon runs). Reads no keys.
+    pub fn refresh_paused(&mut self, sync: &zealot_app::services::sync::SyncService) {
+        let mtime = std::fs::metadata(&self.path)
+            .and_then(|m| m.modified())
+            .ok();
+        if mtime.is_some() && mtime == self.pause_seen {
+            return;
+        }
+        self.pause_seen = mtime;
+        if let Ok(Some(replica)) = ReplicaConfig::load(&self.path) {
+            sync.load_paused(replica.sync_paused);
         }
     }
 

@@ -63,6 +63,7 @@ function valueCell(value: unknown): HTMLTableCellElement {
 export class ConflictsSettingsScreen extends BaseElementEmpty {
     private entries: SyncConflict[] | null = null;
     private replica = false;
+    private paused = false;
     private report: SyncReport | null = null;
     private busy = false;
 
@@ -86,9 +87,21 @@ export class ConflictsSettingsScreen extends BaseElementEmpty {
             const run = document.createElement('button');
             run.type = 'button';
             run.textContent = this.busy ? 'Syncing…' : 'Sync now';
-            run.disabled = this.busy;
+            run.disabled = this.busy || this.paused;
+            if (this.paused) run.title = 'Sync is paused';
             run.addEventListener('click', () => { void this.syncNow(); });
             bar.appendChild(run);
+
+            const pause = document.createElement('label');
+            pause.className = 'conflicts-pause';
+            pause.title = 'While on, this device does not talk to the hub at all. Your work saves here and goes up when you turn it off.';
+            const box = document.createElement('input');
+            box.type = 'checkbox';
+            box.checked = this.paused;
+            box.disabled = this.busy;
+            box.addEventListener('change', () => { void this.setPaused(box.checked); });
+            pause.append(box, ' Pause Sync');
+            bar.appendChild(pause);
             if (this.report) {
                 const note = document.createElement('span');
                 note.className = 'conflicts-sync-report';
@@ -115,6 +128,7 @@ export class ConflictsSettingsScreen extends BaseElementEmpty {
             const [entries, counter] = await Promise.all([syncApi.Conflicts(), syncApi.Counter()]);
             this.entries = entries;
             this.replica = counter.role === 'replica';
+            if (this.replica) this.paused = (await syncApi.Status()).paused ?? false;
         } catch (e) {
             this.entries = [];
             Popups.add_error((e as Error).message ?? 'Could not load conflicts.');
@@ -129,6 +143,22 @@ export class ConflictsSettingsScreen extends BaseElementEmpty {
             this.entries = null;
         } catch (e) {
             Popups.add_error((e as Error).message ?? 'Sync failed.');
+        } finally {
+            this.busy = false;
+            await this.render();
+        }
+    }
+
+    /** Pause Sync (Z-E17-024); the daemon syncs at once on resume. */
+    private async setPaused(paused: boolean): Promise<void> {
+        this.busy = true;
+        await this.render();
+        try {
+            if (paused) await syncApi.Pause();
+            else await syncApi.Resume();
+            this.paused = paused;
+        } catch (e) {
+            Popups.add_error((e as Error).message ?? 'Could not change Pause Sync.');
         } finally {
             this.busy = false;
             await this.render();

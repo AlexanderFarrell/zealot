@@ -75,6 +75,12 @@ pub enum SyncError {
     /// This replica has no hub configured.
     #[error("this server has no hub; run `zealot-server replica init` first")]
     NoHub,
+    /// The person paused sync on this replica (Z-E17-024).
+    #[error("sync is paused")]
+    Paused,
+    /// The replica config couldn't be written.
+    #[error("replica config: {0}")]
+    Config(String),
     /// No such media file, or its bytes aren't here or on the hub.
     #[error("media file not found: {0}")]
     MediaMissing(String),
@@ -170,6 +176,14 @@ pub struct SyncStatus {
     pub held_users: Vec<i64>,
     /// This daemon's data folder.
     pub data_dir: Option<String>,
+    /// The person paused sync: no hub traffic until resumed (Z-E17-024).
+    pub paused: bool,
+}
+
+/// Keeps "Pause Sync" across restarts: the daemon writes it to the replica
+/// config (Z-E17-024).
+pub trait PauseStore: Send + Sync {
+    fn save(&self, paused: bool) -> Result<(), String>;
 }
 
 /// What one sync did, for the person who ran it.
@@ -207,6 +221,15 @@ pub struct SyncService {
     keep_all_media: std::sync::atomic::AtomicBool,
     /// Someone asked for a pull now (the hub's nudge, Z-E17-020).
     pull_requested: std::sync::atomic::AtomicBool,
+    /// Sync is paused: nothing talks to the hub (Z-E17-024).
+    paused: std::sync::atomic::AtomicBool,
+    pause_store: RwLock<Option<Arc<dyn PauseStore>>>,
+}
+
+impl Debug for dyn PauseStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PauseStore")
+    }
 }
 
 impl Debug for dyn HubPort {
@@ -252,6 +275,8 @@ impl SyncService {
             media: None,
             keep_all_media: std::sync::atomic::AtomicBool::new(false),
             pull_requested: std::sync::atomic::AtomicBool::new(false),
+            paused: std::sync::atomic::AtomicBool::new(false),
+            pause_store: RwLock::new(None),
         }
     }
 
@@ -265,6 +290,36 @@ impl SyncService {
     pub fn set_keep_all_media(&self, keep: bool) {
         self.keep_all_media
             .store(keep, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the person paused sync on this replica.
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Where "Pause Sync" is kept; the daemon sets it at start.
+    pub fn set_pause_store(&self, store: Arc<dyn PauseStore>) {
+        *self.pause_store.write().expect("pause store lock") = Some(store);
+    }
+
+    /// Take "Pause Sync" as read from the replica config, without saving.
+    pub fn load_paused(&self, paused: bool) {
+        self.paused
+            .store(paused, std::sync::atomic::Ordering::Relaxed);
+        self.status.lock().expect("status lock").paused = paused;
+    }
+
+    /// Pause or resume sync, and keep the choice. While paused nothing talks
+    /// to the hub; the daemon's loop syncs at once on resume.
+    pub fn set_paused(&self, paused: bool) -> Result<(), SyncError> {
+        if self.role()? != NodeRole::Replica {
+            return Err(SyncError::NotReplica);
+        }
+        if let Some(store) = self.pause_store.read().expect("pause store lock").as_ref() {
+            store.save(paused).map_err(SyncError::Config)?;
+        }
+        self.load_paused(paused);
+        Ok(())
     }
 
     /// Push and pull need the revisions and the write path.
@@ -1078,6 +1133,9 @@ impl SyncService {
     /// [`SyncService::sync_configured`], pushing only when `push`: the
     /// daemon's loop pulls more often than it pushes (Z-E17-013 R12).
     pub fn sync_scheduled(&self, push: bool) -> Result<SyncReport, SyncError> {
+        if self.is_paused() {
+            return Err(SyncError::Paused);
+        }
         let hub = self
             .hub
             .read()
@@ -2418,6 +2476,9 @@ impl SyncService {
     /// On a replica: bring a file's bytes from the hub when the manifest
     /// lists it and it isn't here. Returns whether it fetched.
     pub fn fetch_media(&self, account: &Account, path: &str) -> Result<bool, SyncError> {
+        if self.is_paused() {
+            return Err(SyncError::Paused);
+        }
         let hub = self
             .hub
             .read()

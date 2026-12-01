@@ -38,6 +38,8 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/pull", get(pull))
         .route("/run", post(run))
         .route("/status", get(status))
+        .route("/pause", post(pause))
+        .route("/resume", post(resume))
         .route("/scopes", get(scopes))
         .route("/snapshot", get(snapshot))
         .route("/conflicts", get(conflicts))
@@ -74,6 +76,7 @@ fn sync_err(err: SyncError) -> HttpError {
         SyncError::NotHub
         | SyncError::NotReplica
         | SyncError::NoHub
+        | SyncError::Paused
         | SyncError::NotEmpty
         | SyncError::Join(_) => HttpError::Conflict {
             message: err.to_string(),
@@ -96,7 +99,7 @@ fn sync_err(err: SyncError) -> HttpError {
         SyncError::MediaHash(_) => HttpError::UserError {
             err: err.to_string(),
         },
-        SyncError::Media(_) | SyncError::Repo(_) => {
+        SyncError::Media(_) | SyncError::Config(_) | SyncError::Repo(_) => {
             tracing::error!("sync error: {err}");
             HttpError::Internal
         }
@@ -225,6 +228,29 @@ async fn run(
     Ok(Json(
         serde_json::to_value(report).map_err(|_| HttpError::Internal)?,
     ))
+}
+
+/// On a replica: stop all hub traffic until resumed (Z-E17-024).
+async fn pause(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> Result<Json<Value>, HttpError> {
+    set_paused(&state, &actor, true)
+}
+
+/// On a replica: sync again, at once.
+async fn resume(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> Result<Json<Value>, HttpError> {
+    set_paused(&state, &actor, false)
+}
+
+fn set_paused(state: &AppState, actor: &Actor, paused: bool) -> Result<Json<Value>, HttpError> {
+    require_account(actor)?;
+    let sync = state.services.sync.clone();
+    tokio::task::block_in_place(|| sync.set_paused(paused)).map_err(sync_err)?;
+    Ok(Json(json!({ "paused": paused })))
 }
 
 /// On a replica: its hub and how the last sync went.
