@@ -17,6 +17,8 @@
         "build:desktop:appimage": "./scripts/build-desktop-appimage",
         "build:desktop:freebsd": "./scripts/build-desktop-freebsd",
         "install:desktop": "./scripts/linux-install.sh",
+        "server:build": "./scripts/update-server.sh",
+        "server:update": "./scripts/update-server.sh --install",
         "tauri:ios": "npm run tauri:ios -w @zealot/mobile",
         "tauri:android": "npm run tauri:android -w @zealot/mobile",
         "tauri:ios:build": "npm run tauri:ios:build -w @zealot/mobile",
