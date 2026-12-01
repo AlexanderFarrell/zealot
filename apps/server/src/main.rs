@@ -8,25 +8,7 @@ use clap::{Args, Parser, Subcommand};
 use daemon::{DaemonInfo, Exit, FolderLock, ServiceExit};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
-use zealot_app::{
-    app::AppState,
-    config::ZealotConfig,
-    ports::{
-        ZealotPorts,
-        events::{NoopEventPort, ZealotEvent},
-        rule_runner::NoopRuleRunner,
-    },
-    services::ZealotServices,
-};
-use zealot_infra::{
-    ports::{
-        broadcast_event_port::BroadcastEventPort, media::filesystem::MediaFilesystemPort,
-        password::bcrypt_password::BcryptPasswordPort,
-    },
-    repos::get_repo_from_config,
-};
-use zealot_lua::runner::LuaRuleRunner;
+use zealot_app::{app::AppState, config::ZealotConfig, ports::events::ZealotEvent};
 
 #[derive(Parser)]
 #[command(
@@ -429,7 +411,7 @@ async fn serve_local(config: ZealotConfig, dir: PathBuf) -> Result<(), Exit> {
         ServiceExit::clear(&dir);
     }
     state.services.sync.set_data_dir(&dir.to_string_lossy());
-    let replica = local::replica_config(&config)?.map(|(path, _)| local::HubLoader::new(path));
+    let replica = zealot_local::replica_config(&config)?.map(|(path, _)| zealot_local::HubLoader::new(path));
     start_tasks(&state, rx, &config, replica)?;
     tracing::info!(version = daemon::VERSION, folder = %dir.display(), port = config.port, "zealot daemon serving");
     Ok(zealot_api::http::serve(listener, state).await?)
@@ -466,83 +448,28 @@ fn init_daemon_log(dir: &Path) {
     }
 }
 
-type Built = (AppState, tokio::sync::broadcast::Receiver<ZealotEvent>);
-
-/// Back up, connect (which migrates), and build the app.
-async fn build_state(config: &ZealotConfig) -> Result<Built, String> {
-    // This happens before get_repo_from_config, whose successful connection applies migrations.
+/// Back up (when this server keeps backups), then connect (which
+/// migrates) and build the app.
+async fn build_state(config: &ZealotConfig) -> Result<zealot_local::Built, String> {
+    // This happens before the connection, whose success applies migrations.
     if config.backup_enabled && source_exists(config) {
         backup::create(config, None, "pre-start")
             .map_err(|e| format!("pre-start backup failed; migrations were not run: {e}"))?;
     }
-    let repos = get_repo_from_config(config)
-        .await
-        .map_err(|e| format!("Failed to connect to database: {}", e))?;
-
-    // Build services once with a noop runner to resolve the circular dependency
-    // (LuaRuleRunner needs ZealotServices; ZealotServices needs a rule_runner port).
-    let bootstrap_ports = ZealotPorts {
-        media: Arc::new(MediaFilesystemPort::new(config)),
-        password: Arc::new(BcryptPasswordPort::new()),
-        events: Arc::new(NoopEventPort),
-        rule_runner: Arc::new(NoopRuleRunner),
-    };
-    let services = Arc::new(ZealotServices::new(bootstrap_ports.clone(), repos.clone()));
-
-    let (tx, rx) = tokio::sync::broadcast::channel::<ZealotEvent>(256);
-
-    let ports = ZealotPorts {
-        events: Arc::new(BroadcastEventPort::new(tx)),
-        rule_runner: Arc::new(LuaRuleRunner::new(Arc::new(repos.clone()), services)),
-        ..bootstrap_ports
-    };
-
-    Ok((AppState::new(repos, ports), rx))
+    zealot_local::build_state(config).await
 }
 
-/// The scheduler, sync (on a replica), backups and the rule event loop.
+/// The scheduler, sync (on a replica), the rule event loop, and backups.
 fn start_tasks(
     state: &AppState,
-    mut rx: tokio::sync::broadcast::Receiver<ZealotEvent>,
+    rx: tokio::sync::broadcast::Receiver<ZealotEvent>,
     config: &ZealotConfig,
-    replica: Option<local::HubLoader>,
+    replica: Option<zealot_local::HubLoader>,
 ) -> Result<(), String> {
-    zealot_app::scheduler::start(state.clone());
-    if let Some(hub) = replica {
-        tracing::info!("replica of a hub; syncing on the schedule");
-        start_sync_loop(state.services.sync.clone(), hub, config.sync_interval_secs);
-    } else {
-        // The hub (or a standalone install) lists files from before the
-        // manifest, or copied in by hand.
-        let sync = state.services.sync.clone();
-        tokio::spawn(async move {
-            match tokio::task::block_in_place(|| sync.scan_all_media()) {
-                Ok(0) => {}
-                Ok(n) => {
-                    tracing::info!(changed = n, "media manifest updated from the media folder")
-                }
-                Err(err) => tracing::error!(%err, "media scan failed"),
-            }
-        });
-    }
+    zealot_local::start_tasks(state, rx, config, replica);
     if config.backup_enabled {
         start_backup_schedule(config.clone());
     }
-
-    let event_runner = state.ports.rule_runner.clone();
-    tokio::spawn(async move {
-        loop {
-            match rx.recv().await {
-                Ok(event) => {
-                    event_runner.run_event_rules(event).await;
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                    tracing::warn!("Event loop lagged, skipped {n} events");
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    });
     Ok(())
 }
 
@@ -720,79 +647,4 @@ fn host_name() -> String {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "laptop".into())
-}
-
-/// The sync loop (Z-E17-013 R12): every `tick_secs` it checks locally what
-/// is pending and asks the schedule whether a push or pull is due. Only
-/// then does it read the hub keys (R4a) and talk to the hub.
-fn start_sync_loop(
-    sync: Arc<zealot_app::services::sync::SyncService>,
-    mut hub: local::HubLoader,
-    tick_secs: u64,
-) {
-    use zealot_app::services::sync::{HubError, SyncError};
-    use zealot_app::services::sync_schedule::{Outcome, Pending, Schedule};
-    let pending_now = |sync: &zealot_app::services::sync::SyncService| {
-        sync.pending().map(|p| Pending {
-            change_sets: p.change_sets,
-            last_edit: p.last_edit,
-        })
-    };
-    tokio::spawn(async move {
-        let mut timer = tokio::time::interval(std::time::Duration::from_secs(tick_secs.max(1)));
-        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut schedule = Schedule::new();
-        let mut was_ok = true;
-        loop {
-            timer.tick().await;
-            let now = chrono::Utc::now().timestamp_millis();
-            let pending = match tokio::task::block_in_place(|| pending_now(&sync)) {
-                Ok(p) => p,
-                Err(err) => {
-                    tracing::error!(%err, "can't read pending changes");
-                    continue;
-                }
-            };
-            if sync.take_pull_request() {
-                schedule.request_pull();
-            }
-            if let Some(run) = schedule.tick(now, pending) {
-                let outcome = if !tokio::task::block_in_place(|| hub.refresh(&sync)) {
-                    Outcome::Failed
-                } else {
-                    match tokio::task::block_in_place(|| sync.sync_scheduled(run.push)) {
-                        Ok(report) => {
-                            if !was_ok {
-                                tracing::info!("sync with the hub works again");
-                            }
-                            if report.pushed + report.pulled > 0 {
-                                tracing::info!(?report, "synced");
-                            }
-                            was_ok = true;
-                            Outcome::Ok {
-                                moved: report.pushed + report.pulled > 0,
-                            }
-                        }
-                        Err(err) => {
-                            if was_ok {
-                                tracing::warn!(error = %err, "sync with the hub failed; backing off");
-                            }
-                            was_ok = false;
-                            match err {
-                                SyncError::Hub(HubError::Unauthorized(_)) => Outcome::Unauthorized,
-                                _ => Outcome::Failed,
-                            }
-                        }
-                    }
-                };
-                schedule.record(now, run, pending, outcome);
-            }
-            let pending = tokio::task::block_in_place(|| pending_now(&sync)).unwrap_or(pending);
-            sync.set_schedule(
-                schedule.next_at(pending),
-                schedule.backoff_secs(),
-                schedule.auth_failed(),
-            );
-        }
-    });
 }

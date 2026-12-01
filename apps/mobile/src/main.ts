@@ -3,7 +3,7 @@ import { Events, Popups } from '@websoil/engine';
 import { MobileClient } from './mobile_client';
 import { MobileLoginScreen } from './screens/mobile_login_screen';
 import { ServerSetupScreen } from './screens/server_setup_screen';
-import { tryLoadCredentials, completeLoginWithKey, logout, getAPI, getServerUrl } from './mobile_core';
+import { connectHub, getServerUrl, loadLocalSession } from './mobile_core';
 
 // Mark the document so CSS can distinguish Tauri native app from browser/web mobile view.
 if (typeof (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ !== 'undefined') {
@@ -14,8 +14,10 @@ if (typeof (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ !=
 //
 // UI components use relative URLs like /api/item/title/Home (hardcoded for the web app).
 // The browser resolves these to tauri://localhost/api/... — not the real server.
-// We resolve all URLs against tauri://localhost first, then rewrite tauri://localhost/api/...
-// to the actual Zealot server origin so tauriFetch reaches the right host.
+// We resolve all URLs against tauri://localhost first, then send tauri://localhost/api/...
+// to the in-app replica's local server, which serves its routes at the root
+// (http://127.0.0.1:<port>/item/...), as the desktop does for its daemon.
+const API_PATH_PREFIX = '/api';
 const _browserFetch = fetch;
 (window as unknown as { __zealotFetch: typeof fetch }).__zealotFetch = (input, init) => {
     const raw = input instanceof Request ? input.url
@@ -30,12 +32,12 @@ const _browserFetch = fetch;
         url = raw;
     }
 
-    // Rewrite tauri://localhost/api/... → serverOrigin/api/...
+    // Rewrite tauri://localhost/api/... → serverUrl/...
     if (url.startsWith('tauri://localhost/api/')) {
         const serverUrl = getServerUrl();
         if (serverUrl) {
-            const serverOrigin = new URL(serverUrl).origin;
-            url = serverOrigin + url.slice('tauri://localhost'.length);
+            const path = url.slice('tauri://localhost'.length).slice(API_PATH_PREFIX.length);
+            url = serverUrl.replace(/\/+$/, '') + path;
         }
     }
 
@@ -60,25 +62,15 @@ appEl.innerHTML = '';
 async function boot(): Promise<void> {
     appEl.innerHTML = '';
 
-    const hasCredentials = await tryLoadCredentials();
-
-    if (!hasCredentials) {
-        showServerSetup();
+    let connected: boolean;
+    try {
+        connected = await loadLocalSession();
+    } catch (err) {
+        Popups.add_error(`Zealot couldn't open its data on this phone: ${String(err)}`);
         return;
     }
 
-    // Verify the stored API key is still valid before skipping the login screen
-    const api = getAPI();
-    let loggedIn: boolean;
-    try {
-        loggedIn = await api.Auth.IsLoggedIn();
-    } catch {
-        loggedIn = false;
-    }
-
-    if (!loggedIn) {
-        // Stale credentials — clear and start over
-        await logout();
+    if (!connected) {
         showServerSetup();
         return;
     }
@@ -97,25 +89,30 @@ function showServerSetup(): void {
     appEl.appendChild(setup);
 }
 
+/** Sign in to the hub, which makes this phone a replica of it. */
 function showAuthPhase(): void {
     const login = new MobileLoginScreen();
     login.init({
-        onLogin: async (username: string, password: string) => {
-            const result = await getAPI().Auth.createApiKeyWithCredentials(username, password, 'Mobile');
-            await completeLoginWithKey(result.key, result.api_key_id);
+        onLogin: async (username: string, password: string, device: string) => {
+            await connectHub(username, password, device);
             appEl.innerHTML = '';
             showDirectApp();
+        },
+        onBack: () => {
+            appEl.innerHTML = '';
+            showServerSetup();
         },
     });
     appEl.appendChild(login);
 }
 
 function showDirectApp(): void {
-    // Register a one-shot logout handler. The handler removes itself so that
-    // a fresh boot() cycle gets a clean slate.
-    const onToAuth = async (): Promise<void> => {
+    // The screens ask for sign-in when the local token stops working. The
+    // phone stays a replica, so boot again: the Rust side hands over a
+    // working token. The handler removes itself so a fresh boot() cycle
+    // gets a clean slate.
+    const onToAuth = (): void => {
         Events.off('to_auth', onToAuth);
-        await logout();
         void boot();
     };
     Events.on('to_auth', onToAuth);

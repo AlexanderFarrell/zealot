@@ -8351,6 +8351,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "zealot-local"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "zealot-api",
+ "zealot-app",
+ "zealot-domain",
+ "zealot-infra",
+ "zealot-lua",
+]
+
+[[package]]
 name = "zealot-lua"
 version = "0.1.0"
 dependencies = [
@@ -8400,6 +8418,9 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-http",
+ "tracing",
+ "tracing-subscriber",
+ "zealot-local",
 ]
 
 [[package]]
@@ -8428,6 +8449,7 @@ dependencies = [
  "zealot-client",
  "zealot-domain",
  "zealot-infra",
+ "zealot-local",
  "zealot-lua",
 ]
 

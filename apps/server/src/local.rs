@@ -16,19 +16,9 @@ use zealot_api::hub_client::{self, HttpHub, ReplicaConfig};
 use zealot_app::ports::password::PasswordPort;
 use zealot_app::{
     config::ZealotConfig,
-    ports::{ZealotPorts, events::NoopEventPort, rule_runner::NoopRuleRunner},
     services::{ZealotServices, sync::HubPort},
 };
-use zealot_domain::account::KeyIssue;
-use zealot_infra::{
-    ports::{
-        media::filesystem::MediaFilesystemPort, password::bcrypt_password::BcryptPasswordPort,
-    },
-    repos::get_repo_from_config,
-};
-
-/// Default port in local mode, beside a hub's 8456.
-pub const LOCAL_PORT: i32 = 8457;
+use zealot_infra::ports::password::bcrypt_password::BcryptPasswordPort;
 
 /// The default data folder: `~/Library/Application Support/zealot` on
 /// macOS, `~/.local/share/zealot` on Linux (docs/desktop-mode-boundaries.md).
@@ -38,130 +28,7 @@ pub fn default_data_dir() -> PathBuf {
         .join("zealot")
 }
 
-/// Config for local mode: SQLite, media and backups inside `dir`, localhost
-/// only. Other settings (backup schedule, sync interval) still come from the
-/// environment.
-pub fn local_config(dir: &Path, port: Option<i32>) -> ZealotConfig {
-    let mut config = ZealotConfig::load_from_env();
-    let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
-    config.database = "sqlite".into();
-    config.db_filename = at("zealot.db");
-    config.media_source = "FILESYSTEM".into();
-    config.media_path = at("media");
-    config.backup_path = at("backups");
-    config.host = "127.0.0.1".into();
-    config.port = port.unwrap_or(LOCAL_PORT);
-    config
-}
-
-/// The replica config of a SQLite server, if it is a replica.
-pub fn replica_config(config: &ZealotConfig) -> Result<Option<(PathBuf, ReplicaConfig)>, String> {
-    if config.database != "sqlite" {
-        return Ok(None);
-    }
-    let path = ReplicaConfig::path_for(&config.db_filename);
-    Ok(ReplicaConfig::load(&path)?.map(|c| (path, c)))
-}
-
-/// Gives the sync service its hub, and keeps it current (Z-E17-013 R4a).
-/// The daemon starts even when the hub keys can't be read (the keychain is
-/// locked at login, say): local clients carry on, and the keys are tried
-/// again before each sync. `replica add-key` and `replica keep-all-media`
-/// rewrite `replica.json`, so a change to it reloads the hub too.
-pub struct HubLoader {
-    path: PathBuf,
-    seen: Option<std::time::SystemTime>,
-    /// The last load read every key it could (no keychain error).
-    complete: bool,
-    /// Keys were unavailable last time, for logging the change once.
-    unavailable: bool,
-}
-
-impl HubLoader {
-    pub fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            seen: None,
-            complete: false,
-            unavailable: false,
-        }
-    }
-
-    /// Before each sync: (re)load the hub when needed. Whether a sync can run.
-    pub fn refresh(&mut self, sync: &zealot_app::services::sync::SyncService) -> bool {
-        let mtime = std::fs::metadata(&self.path)
-            .and_then(|m| m.modified())
-            .ok();
-        if self.complete && mtime == self.seen {
-            return true;
-        }
-        self.seen = mtime;
-        self.complete = false;
-        let replica = match ReplicaConfig::load(&self.path) {
-            Ok(Some(r)) => r,
-            Ok(None) => return false,
-            Err(err) => {
-                tracing::warn!(%err, "can't read the replica config");
-                return false;
-            }
-        };
-        sync.set_keep_all_media(replica.keep_all_media);
-        let mut keys = Vec::new();
-        let mut error = None;
-        match replica.keys(&self.path) {
-            Ok(store) => {
-                for user in &replica.users {
-                    match store.get(user.account_id) {
-                        Ok(Some(key)) => keys.push((user.account_id, key)),
-                        Ok(None) => tracing::warn!(
-                            user = %user.username,
-                            "no hub key stored for this user; their edits stay pending"
-                        ),
-                        Err(err) => error = Some(err),
-                    }
-                }
-            }
-            Err(err) => error = Some(err),
-        }
-        if keys.is_empty() {
-            let reason = error.unwrap_or_else(|| "no hub key is stored".into());
-            if !self.unavailable {
-                tracing::warn!(%reason, "hub keys unavailable; serving locally and retrying before each sync");
-            }
-            self.unavailable = true;
-            sync.set_hub_unavailable(&replica.hub_url, &reason);
-            return false;
-        }
-        match HttpHub::new(&replica.hub_url, keys) {
-            Ok(hub) => sync.set_hub(&replica.hub_url, Arc::new(hub)),
-            Err(err) => {
-                sync.set_hub_unavailable(&replica.hub_url, &err);
-                return false;
-            }
-        }
-        if self.unavailable {
-            tracing::info!("hub keys read; syncing");
-        }
-        self.unavailable = false;
-        self.complete = error.is_none();
-        true
-    }
-}
-
-/// Services on the database, without rules or events: for the setup
-/// commands, which don't serve.
-pub(crate) async fn services(config: &ZealotConfig) -> Result<ZealotServices, String> {
-    let repos = get_repo_from_config(config)
-        .await
-        .map_err(|e| format!("Failed to open the database: {e}"))?;
-    let ports = ZealotPorts {
-        media: Arc::new(MediaFilesystemPort::new(config)),
-        password: Arc::new(BcryptPasswordPort::new()),
-        events: Arc::new(NoopEventPort),
-        rule_runner: Arc::new(NoopRuleRunner),
-    };
-    Ok(ZealotServices::new(ports, repos))
-}
+pub use zealot_local::{LOCAL_PORT, local_config, local_token, replica_config, services};
 
 /// First run without a hub (Spec R1): a local user, their notebook (the
 /// home scope the account gets), owned by them. They sign in with local
@@ -208,9 +75,9 @@ pub struct Init {
     pub key_store: String,
 }
 
-/// Set up an empty data folder as a replica of a hub: sign in as a person,
-/// keep the device key in the key store, take a lease and a snapshot of
-/// every scope the person belongs to. Prints a local token for them.
+/// Set up an empty data folder as a replica of a hub (see
+/// [`zealot_local::init_replica`]), asking for the password when
+/// `ZEALOT_HUB_PASSWORD` doesn't give it. Prints a local token.
 pub async fn init(config: &ZealotConfig, args: Init) -> Result<(), String> {
     let path = ReplicaConfig::path_for(&config.db_filename);
     if path.exists() {
@@ -219,9 +86,6 @@ pub async fn init(config: &ZealotConfig, args: Init) -> Result<(), String> {
             path.display()
         ));
     }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
     let password = match std::env::var("ZEALOT_HUB_PASSWORD") {
         Ok(p) if !p.is_empty() => p,
         _ => {
@@ -229,38 +93,26 @@ pub async fn init(config: &ZealotConfig, args: Init) -> Result<(), String> {
                 .map_err(|e| e.to_string())?
         }
     };
-    let (account_id, key) =
-        hub_client::sign_in(&args.hub, &args.username, &password, &args.device).await?;
-
-    let mut replica = ReplicaConfig {
-        hub_url: args.hub.trim_end_matches('/').to_string(),
-        device: args.device.clone(),
-        key_store: args.key_store,
-        users: Vec::new(),
-        keep_all_media: false,
-    };
-    replica.add_user(account_id, &args.username);
-    let store = replica.keys(&path)?;
-    store.set(account_id, &key)?;
-
-    let services = services(config).await?;
-    let hub = HttpHub::new(&replica.hub_url, vec![(account_id, key)])?;
-    let scopes = tokio::task::block_in_place(|| services.sync.bootstrap(&hub))
-        .map_err(|e| format!("bootstrap failed: {e}"))?;
-    replica.save(&path)?;
-
-    let token = local_token(&services, &args.username, "local")?;
-    for scope in &scopes {
+    let username = args.username.clone();
+    let done = zealot_local::init_replica(
+        config,
+        zealot_local::ReplicaSetup {
+            hub: args.hub,
+            username: args.username,
+            password,
+            device: args.device,
+            key_store: args.key_store,
+        },
+    )
+    .await?;
+    for scope in &done.scopes {
         println!(
             "holding scope {} ({}) as {}",
             scope.scope_id, scope.name, scope.role
         );
     }
-    println!(
-        "replica of {} as device {:?}",
-        replica.hub_url, replica.device
-    );
-    println!("local token for {}: {token}", args.username);
+    println!("replica of {} as device {:?}", done.hub_url, done.device);
+    println!("local token for {username}: {}", done.local_token);
     Ok(())
 }
 
@@ -296,20 +148,6 @@ pub async fn token(config: &ZealotConfig, username: &str, device: &str) -> Resul
     let services = services(config).await?;
     println!("{}", local_token(&services, username, device)?);
     Ok(())
-}
-
-fn local_token(services: &ZealotServices, username: &str, device: &str) -> Result<String, String> {
-    let account = services
-        .repos
-        .account
-        .get_account_by_username(username)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("no user {username:?} here"))?;
-    let (_, raw) = services
-        .account
-        .generate_api_key(&account.account_id, device, KeyIssue::NewDevice)
-        .map_err(|e| e.to_string())?;
-    Ok(raw)
 }
 
 /// What this replica is set up with, without the keys.

@@ -1,6 +1,6 @@
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
 import { BaseElement } from '@websoil/engine';
-import { initWithServerUrl } from '../mobile_core';
+import { getHubUrl, setHubUrl } from '../mobile_core';
 
 interface ServerSetupData {
     onComplete: () => void;
@@ -13,7 +13,7 @@ export class ServerSetupScreen extends BaseElement<ServerSetupData> {
         <form id="server_setup_form" class="inner_window">
             <h1 style="text-align: center;">Connect to Zealot</h1>
             <p style="text-align: center; color: var(--text-muted);">
-                Enter the URL of your self-hosted Zealot server.
+                Enter the URL of your Zealot server. This phone keeps its own copy of your notebooks and syncs with it.
             </p>
             <label for="server_url">Server URL</label>
             <input
@@ -32,6 +32,8 @@ export class ServerSetupScreen extends BaseElement<ServerSetupData> {
         `;
 
         const form = this.querySelector<HTMLFormElement>('#server_setup_form')!;
+        // Back from sign-in: keep what was typed, so a fix is one edit.
+        form.querySelector<HTMLInputElement>('#server_url')!.value = getHubUrl() ?? '';
         const errorEl = this.querySelector<HTMLParagraphElement>('#setup_error')!;
         const submitBtn = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
 
@@ -60,7 +62,7 @@ export class ServerSetupScreen extends BaseElement<ServerSetupData> {
             if (!resp.ok && resp.status !== 401) {
                 throw new Error(`Server responded with status ${resp.status}`);
             }
-            await initWithServerUrl(rawUrl);
+            setHubUrl(rawUrl);
             this.data!.onComplete();
         } catch (err) {
             const msg = err instanceof Error ? err.message : 'Could not reach server.';

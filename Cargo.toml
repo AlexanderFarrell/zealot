@@ -12,6 +12,7 @@ members = [
     "crates/zealot-api",
     "crates/zealot-lua",
     "crates/zealot-client",
+    "crates/zealot-local",
     "crates/zealot-zscript"
 ]
 resolver = "2"

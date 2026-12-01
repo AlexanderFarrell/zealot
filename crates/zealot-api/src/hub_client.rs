@@ -507,10 +507,11 @@ pub async fn sign_in(
         .await
         .map_err(|e| format!("can't reach the hub: {e}"))?;
     if !response.status().is_success() {
-        return Err(format!(
-            "the hub refused the sign-in: {}",
-            response.text().await.unwrap_or_default()
-        ));
+        // Say the status too: a redirect (http:// to https://) turns the POST
+        // into a GET, and the hub's 405 for that has no body.
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        return Err(format!("the hub refused the sign-in ({status}): {}", body.trim()));
     }
     let created: serde_json::Value = response.json().await.map_err(|e| e.to_string())?;
     let key = created["key"]
