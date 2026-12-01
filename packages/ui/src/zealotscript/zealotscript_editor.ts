@@ -25,7 +25,7 @@ import { lookupEmoji } from "./emoji_map";
 import { hasIcon, setIconRefElement } from "./icon_registry";
 import { ShortcodePicker, detectShortcodeTriggerInText, type ShortcodeSuggestion } from "./shortcode_picker";
 import { codeHighlightPlugin } from "./code_highlight_plugin";
-import { getNavigator, commands, ModalCommands } from "@websoil/engine";
+import { getNavigator, commands, ModalCommands, openExternal } from "@websoil/engine";
 import { MediaAPI } from "@zealot/api/src/media";
 import { ItemSearchInline } from "../views/item_search_inline";
 import type { Item } from "@zealot/domain/src/item";
@@ -923,7 +923,7 @@ export class ZealotScriptEditor extends HTMLElement {
 				} else if (href.startsWith("zealot://type/")) {
 					getNavigator().openType(decodeURIComponent(href.slice("zealot://type/".length)));
 				} else {
-					window.open(href, "_blank", "noopener,noreferrer");
+					openExternal(href);
 				}
 				return true;
 			},

@@ -17,6 +17,40 @@ use std::{path::PathBuf, sync::Arc};
 use tauri::Manager;
 use zealot_local::{EmbeddedReplica, ReplicaSetup, Session};
 
+/// Hands a link to the system: Safari for web addresses, Mail, Phone.
+/// Only these schemes may leave the app.
+#[tauri::command]
+fn open_external(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    let lower = url.to_ascii_lowercase();
+    if !["http://", "https://", "mailto:", "tel:"].iter().any(|scheme| lower.starts_with(scheme)) {
+        return Err("only http, https, mailto and tel links open outside the app".into());
+    }
+    open_with_system(&app, url)
+}
+
+#[cfg(target_os = "ios")]
+fn open_with_system(app: &tauri::AppHandle, url: String) -> Result<(), String> {
+    use objc2::MainThreadMarker;
+    use objc2_foundation::{NSDictionary, NSString, NSURL};
+    use objc2_ui_kit::UIApplication;
+
+    app.run_on_main_thread(move || {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let Some(target) = NSURL::URLWithString(&NSString::from_str(&url)) else { return };
+        let options = NSDictionary::new();
+        // SAFETY: a valid URL, no options, no completion handler, on the main thread.
+        unsafe {
+            UIApplication::sharedApplication(mtm).openURL_options_completionHandler(&target, &options, None);
+        }
+    })
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "ios"))]
+fn open_with_system(_app: &tauri::AppHandle, _url: String) -> Result<(), String> {
+    Err("the system opener is only available on iOS".into())
+}
+
 /// The event that tells the screens the local session after a resume.
 const SESSION_EVENT: &str = "local-session";
 
@@ -108,7 +142,7 @@ pub fn run() {
             app.manage(Arc::new(EmbeddedReplica::new(&dir)?));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![local_session, connect_hub, sync_now])
+        .invoke_handler(tauri::generate_handler![local_session, connect_hub, sync_now, open_external])
         .on_window_event(on_window_event)
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

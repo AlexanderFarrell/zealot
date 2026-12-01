@@ -4,7 +4,7 @@ import { EditorView } from "prosemirror-view";
 import type { Node as PMNode } from "prosemirror-model";
 import type katex from "katex";
 import type MermaidType from "mermaid";
-import { getNavigator } from "@websoil/engine";
+import { getNavigator, openExternal } from "@websoil/engine";
 import { contentLinkDomEvents, openContentLinkFromEvent } from "./content_links";
 import ZealotSchema from "./schema";
 import { parseZealotScript } from "./parser";
@@ -310,7 +310,7 @@ export class ZealotScriptView extends HTMLElement {
 				} else if (href.startsWith("zealot://type/")) {
 					getNavigator().openType(decodeURIComponent(href.slice("zealot://type/".length)));
 				} else {
-					window.open(href, "_blank", "noopener,noreferrer");
+					openExternal(href);
 				}
 				return true;
 			},

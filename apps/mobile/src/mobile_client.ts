@@ -8,8 +8,10 @@ import {
     registerToolCommands,
     setNavigator,
     setLinkOpeners,
+    installExternalLinkHandler,
     setRightSidebarHost,
 } from '@websoil/engine';
+import { invoke } from '@tauri-apps/api/core';
 import { AddItemModal, ItemSearchModal, RightSidebar } from '@zealot/ui';
 import { CommandPaletteModal } from '@zealot/ui/src/common/command_palette_modal';
 import '@zealot/ui/src/shell/mobile_title_bar';
@@ -18,12 +20,20 @@ import { MobileNavigator } from './mobile_navigator';
 import '@zealot/ui/src/shell/tablet_nav';
 import { registerLayoutCommands, installShortcutSheet } from '@zealot/ui/src/shell/shortcuts';
 
+/** Hands a URL to the OS (Safari, Mail, Phone, or a universal-link app). */
+function openWithSystem(url: string): void {
+    void invoke('open_external', { url })
+        .catch((err: unknown) => { console.error('[links] system opener failed', url, err); });
+}
+
 class MobileClient extends BaseElementEmpty {
     render() {
         const nav = new MobileNavigator();
         setNavigator(nav);
         // Phones have no tabs or windows, so New Tab / New Window are hidden.
-        setLinkOpeners({});
+        // The webview ignores window.open, so external links go to the system.
+        setLinkOpeners({ external: openWithSystem });
+        installExternalLinkHandler();
         commands.runner.clear();
         registerNavigationCommands();
         registerToolCommands();
