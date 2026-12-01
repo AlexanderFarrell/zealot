@@ -45,6 +45,9 @@ pub struct ReplicaConfig {
     /// Download every media file, not only those opened (Spec R13).
     #[serde(default)]
     pub keep_all_media: bool,
+    /// "Pause Sync": no hub traffic until turned off (Z-E17-024).
+    #[serde(default)]
+    pub sync_paused: bool,
 }
 
 impl ReplicaConfig {

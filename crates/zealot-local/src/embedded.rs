@@ -162,7 +162,7 @@ impl EmbeddedReplica {
             None => return,
         };
         let result = tokio::task::spawn_blocking(move || {
-            if sync.pending().map(|p| p.change_sets).unwrap_or(0) == 0 {
+            if sync.is_paused() || sync.pending().map(|p| p.change_sets).unwrap_or(0) == 0 {
                 return Ok(None);
             }
             sync.sync_scheduled(true).map(Some)

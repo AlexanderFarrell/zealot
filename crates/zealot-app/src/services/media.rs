@@ -92,7 +92,7 @@ impl MediaService {
             && !self.port.exists(&path, account)?
         {
             match sync.fetch_media(account, &path.to_string_lossy()) {
-                Ok(_) | Err(SyncError::NoHub) => {}
+                Ok(_) | Err(SyncError::NoHub | SyncError::Paused) => {}
                 Err(err) => {
                     tracing::warn!(%err, path = %path.display(), "media not fetched from the hub");
                 }

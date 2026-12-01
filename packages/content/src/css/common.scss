@@ -2696,6 +2696,19 @@ desktop-status-bar {
     font-variant-numeric: tabular-nums;
   }
 
+  .status-bar-sync {
+    cursor: pointer;
+    border-radius: 3px;
+    padding: 2px 4px;
+    margin: 0 -4px;
+  }
+
+  .status-bar-sync:hover,
+  .status-bar-sync:focus-visible {
+    background: var(--panel-2, rgba(127, 127, 127, 0.15));
+    color: var(--text-0, inherit);
+  }
+
   .status-bar-connection::before {
     content: "";
     display: inline-block;
