@@ -15,6 +15,7 @@ const defaults = {
     item_actions: "toolbar",
     interface_size: "default",
     start_screen: "home",
+    tablet_nav: "rail",
     planner_group_by: "Status",
     planner_points_from: [],
     planner_header_types: [],

@@ -1,4 +1,4 @@
-import { AppPaths, Popups, getNavigator, registerLink } from '@websoil/engine';
+import { AppPaths, Popups, getLayout, getNavigator, registerLink } from '@websoil/engine';
 import { AttributeAPI } from '@zealot/api/src/attribute';
 import { ItemAPI } from '@zealot/api/src/item';
 import type { Item } from '@zealot/domain/src/item';
@@ -34,8 +34,6 @@ function numericIds(value: unknown): number[] {
     return (Array.isArray(value) ? value : [value]).filter((v): v is number => typeof v === 'number');
 }
 
-// Phones keep a tap on a chip as a toggle; desktop lets Parent chips navigate.
-const desktopQuery = '(min-width: 769px) and (not ((max-width: 1100px) and (hover: none) and (pointer: coarse)))';
 
 /**
  * <attribute-editor>
@@ -168,7 +166,8 @@ export class AttributeEditor extends HTMLElement {
             chip.setAttribute('role', 'link');
             chip.textContent = `${prefix}${id}`;
             chip.addEventListener('click', (event) => {
-                if (!window.matchMedia(desktopQuery).matches) return;
+                // Phones and tablets keep a tap on a chip as a toggle; desktop lets Parent chips navigate.
+                if (getLayout() !== 'desktop') return;
                 event.stopPropagation();
                 getNavigator().openItemById(id);
             });

@@ -1,11 +1,14 @@
 import 'dockview-core/dist/styles/dockview.css';
-import { Events, Popups, registerSettingsSection } from '@websoil/engine';
+import { Events, Popups, initFormFactor, registerSettingsSection } from '@websoil/engine';
 import { DesktopClient } from './desktop_client';
 import { DesktopLoginScreen } from './screens/desktop_login_screen';
 import { ConnectionSetupScreen } from './screens/connection_setup_screen';
 import { tryLoadCredentials, completeLoginWithKey, completeLocalLogin, isLocalMode, logout, getAPI } from './desktop_core';
 import { LocalServer, LocalServerSettings, errorText, versionWarning, type LocalConnection } from './local_server';
 import { installFetchOverride } from './desktop_fetch';
+
+// Decide phone, tablet or desktop layout before anything renders (Z285).
+initFormFactor();
 
 // Mark the document so CSS can distinguish Tauri native app from browser.
 if (typeof (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ !== 'undefined') {

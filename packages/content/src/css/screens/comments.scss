@@ -1,3 +1,4 @@
+@use "../layout_modes.scss" as layout;
 comments-view {
   display: block;
   width: 100%;
@@ -127,7 +128,7 @@ comments-view {
   margin: 0;
 }
 
-@media only screen and (max-width: 768px), only screen and (max-width: 1100px) and (hover: none) and (pointer: coarse) {
+#{layout.$touch} {
   .comments-view-card {
     gap: 6px;
     padding: 10px;

@@ -1,3 +1,4 @@
+@use "./layout_modes.scss" as layout;
 @use "./constants.scss";
 
 #main-display {
@@ -296,16 +297,49 @@ side-buttons::-webkit-scrollbar {
   height: 0;
 }
 
+/* Rounded pill buttons, as on the tablet rail (Z285). */
+side-buttons {
+  box-sizing: border-box;
+  width: 56px;
+  padding: 6px 8px;
+}
+
 side-buttons > side-button {
-	display: block;
-  padding: 6px;
-  width: 3em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 40px;
+  height: 40px;
+  margin-bottom: 2px;
+  border-radius: 11px;
   cursor: pointer;
+  transition: background 80ms ease;
+
+  img {
+    width: 24px;
+    height: 24px;
+  }
+
+  &:hover {
+    background: var(--bg-2);
+  }
+
+  &:active {
+    background: var(--bg-3, var(--bg-2));
+  }
+}
+
+side-buttons > hr {
+  margin: 4px 2px;
+  border: 0;
+  border-top: 1px solid var(--border-0);
 }
 
 side-button.side-button--drop-target {
+  outline: 2px dashed var(--accent-0, currentColor);
   background: color-mix(in srgb, var(--accent-0) 25%, transparent 75%);
-  border-radius: 4px;
+  border-radius: 11px;
 }
 
 icon-button {
@@ -1306,7 +1340,9 @@ mobile-pane-switch {
   display: none;
 }
 
-@media (max-width: 1100px) and (min-width: 769px) and (hover: hover) {
+// Narrow desktop windows (769-1100px): no right sidebar.
+@media (max-width: 1100px) {
+  #{layout.$desktop} {
   #main_web_ui {
     --left-panel-w: 200px;
     --right-panel-w: 0px;
@@ -1332,8 +1368,9 @@ mobile-pane-switch {
     }
   }
 }
+}
 
-@media only screen and (max-width: 768px), only screen and (max-width: 1100px) and (hover: none) and (pointer: coarse) {
+#{layout.$touch} {
     .desktop_only {
         display: none !important;
     }
@@ -1433,28 +1470,6 @@ mobile-pane-switch {
       margin-left: 6px;
     }
 
-    /* The side pane keeps each screen's top rows (item buttons and title,
-       planner header) so the switch stays under the thumb, and swaps out
-       everything below them for the side view. */
-    body[data-mobile-side][data-mobile-pane="side"] center-content > * > :not(.mobile-pane-keep) {
-      /* The item's content section sets an inline display. */
-      display: none !important;
-    }
-
-    /* Hidden children leave their padding and empty grid rows behind as a blank
-       band between the kept rows and the side view. */
-    body[data-mobile-side][data-mobile-pane="side"] center-content {
-      padding-bottom: 0;
-
-      > * {
-        padding-bottom: 0;
-      }
-
-      item-screen {
-        grid-template-rows: none;
-      }
-    }
-
     body[data-mobile-side]:not([data-mobile-pane="side"]) right-sidebar {
       display: none;
     }
@@ -1490,6 +1505,408 @@ mobile-pane-switch {
         }
       }
     }
+}
+
+/* Phone: one pane at a time. The side pane keeps each screen's top rows (item
+   buttons and title, planner header) so the switch stays under the thumb, and
+   swaps out everything below them for the side view (Z165). */
+#{layout.$phone} {
+    body[data-mobile-side][data-mobile-pane="side"] center-content > * > :not(.mobile-pane-keep) {
+      /* The item's content section sets an inline display. */
+      display: none !important;
+    }
+
+    /* Hidden children leave their padding and empty grid rows behind as a blank
+       band between the kept rows and the side view. */
+    body[data-mobile-side][data-mobile-pane="side"] center-content {
+      padding-bottom: 0;
+
+      > * {
+        padding-bottom: 0;
+      }
+
+      item-screen {
+        grid-template-rows: none;
+      }
+    }
+}
+
+/* Tablet (Z285): the side pane sits beside the content in landscape and slides
+   over it as a sheet in portrait, so the content never moves or loses its place. */
+#{layout.$tablet} {
+    --side-pane-w: 340px;
+
+    right-sidebar {
+      max-width: none !important;
+      margin-inline: 0 !important;
+      box-sizing: border-box;
+      background: var(--panel-0, var(--bg-1));
+    }
+
+    @media (orientation: landscape) {
+      body[data-mobile-side][data-mobile-pane="side"] :is(#main_web_ui, #main_mobile_ui) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) var(--side-pane-w);
+        align-items: start;
+      }
+
+      body[data-mobile-side][data-mobile-pane="side"] right-sidebar {
+        position: sticky;
+        top: 0;
+        max-height: 100dvh;
+        min-height: 100dvh;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        border-left: 1px solid var(--border-0);
+        border-radius: 12px 0 0 12px;
+      }
+    }
+
+    @media (orientation: portrait) {
+      /* Kept rendered while closed so it can slide; the touch rule above would hide it. */
+      body[data-mobile-side] right-sidebar,
+      body[data-mobile-side]:not([data-mobile-pane="side"]) right-sidebar {
+        display: block;
+        position: fixed;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 1200;
+        width: min(420px, 82vw);
+        padding-top: env(safe-area-inset-top);
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        box-shadow: -12px 0 30px var(--shadow-color-4, rgba(0, 0, 0, 0.5));
+        transform: translateX(105%);
+        visibility: hidden;
+        transition: transform 0.25s ease, visibility 0s linear 0.25s;
+      }
+
+      body[data-mobile-side][data-mobile-pane="side"] right-sidebar {
+        transform: none;
+        visibility: visible;
+        transition: transform 0.25s ease;
+      }
+
+      body[data-mobile-side][data-mobile-pane="side"]::after {
+        content: "";
+        position: fixed;
+        inset: 0;
+        z-index: 1100;
+        background: rgba(0, 0, 0, 0.4);
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      right-sidebar {
+        transition: none !important;
+      }
+    }
+}
+
+/* Tablet navigation (Z285): the desktop side buttons as a rail or a bottom bar,
+   in place of the phone title bar. tablet_nav.ts sets data-tablet-nav (rail or
+   bar), data-rail (icons, labels or hidden) and --keyboard-inset on the root. */
+tablet-nav {
+  display: none;
+}
+
+#{layout.$tablet} {
+    mobile-title-bar {
+      display: none !important;
+    }
+
+    #main_web_ui {
+      padding-top: 0;
+    }
+
+    #main_mobile_ui {
+      padding-top: env(safe-area-inset-top);
+      padding-bottom: 0;
+    }
+
+    tablet-nav {
+      position: fixed;
+      z-index: 1000;
+      display: flex;
+      box-sizing: border-box;
+      gap: 2px;
+      background: var(--bg-1);
+      scrollbar-width: none;
+    }
+
+    tablet-nav side-buttons {
+      display: flex;
+      gap: 2px;
+      width: auto;
+      height: auto;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      background: none;
+      box-shadow: none;
+      overflow: visible;
+    }
+
+    tablet-nav :is(side-buttons > side-button, .tablet-nav-button) {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      box-sizing: border-box;
+      flex: none;
+      width: auto;
+      min-width: 40px;
+      height: 40px;
+      margin: 0;
+      padding: 0 9px;
+      border: 0;
+      border-radius: 11px;
+      background: transparent;
+      box-shadow: none;
+      color: var(--text-1);
+      font-size: 14px;
+      white-space: nowrap;
+      cursor: pointer;
+
+      img {
+        width: 22px;
+        height: 22px;
+        flex: none;
+      }
+
+      &:active {
+        background: var(--bg-2);
+      }
+    }
+
+    tablet-nav side-button.side-button--drop-target {
+      outline: 2px dashed var(--accent-0, currentColor);
+      background: color-mix(in srgb, var(--accent-0) 25%, transparent 75%);
+    }
+
+    tablet-nav .side-button-label {
+      display: none;
+    }
+
+    tablet-nav hr {
+      flex: none;
+      margin: 4px;
+      border: 0;
+      border-top: 1px solid var(--border-0);
+    }
+
+    tablet-nav .repeats-ring {
+      position: absolute;
+      left: 2px;
+      top: 2px;
+      width: 36px;
+      height: 36px;
+      pointer-events: none;
+      fill: none;
+      stroke-width: 2.5;
+    }
+
+    tablet-nav .repeats-ring-track {
+      stroke: var(--bg-3, var(--border-0));
+    }
+
+    tablet-nav .repeats-ring-arc {
+      stroke: var(--accent-0, currentColor);
+      stroke-linecap: round;
+      stroke-dasharray: 0 100;
+      transition: stroke-dasharray 0.3s ease;
+    }
+}
+
+/* Rail: down the left edge. Icons only by default; ⌘\ adds labels, then hides it. */
+:where(:root[data-layout="tablet"][data-tablet-nav="rail"]) {
+    --rail-w: 64px;
+
+    tablet-nav {
+      top: 0;
+      bottom: 0;
+      left: 0;
+      width: calc(var(--rail-w) + env(safe-area-inset-left));
+      flex-direction: column;
+      padding: calc(env(safe-area-inset-top) + 8px) 8px calc(env(safe-area-inset-bottom) + 8px) calc(env(safe-area-inset-left) + 8px);
+      overflow-y: auto;
+      border-right: 1px solid var(--border-0);
+    }
+
+    tablet-nav :is(side-buttons, .tablet-nav-head) {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    /* Back and Commands share one row at the top, so the whole rail fits a 768pt-tall screen. */
+    tablet-nav .tablet-nav-head {
+      flex-direction: row;
+      justify-content: space-between;
+      padding-bottom: 4px;
+      margin-bottom: 4px;
+      border-bottom: 1px solid var(--border-0);
+
+      .tablet-nav-button {
+        min-width: 0;
+        height: 34px;
+        padding: 0 2px;
+        gap: 8px;
+
+        img {
+          width: 20px;
+          height: 20px;
+        }
+      }
+    }
+
+    tablet-nav hr {
+      margin: 3px 4px;
+    }
+
+    :is(#main_web_ui, #main_mobile_ui) {
+      padding-left: calc(var(--rail-w) + env(safe-area-inset-left));
+    }
+}
+
+:where(:root[data-layout="tablet"][data-tablet-nav="rail"][data-rail="labels"]) {
+    --rail-w: 210px;
+
+    tablet-nav .side-button-label {
+      display: inline;
+    }
+}
+
+:where(:root[data-layout="tablet"][data-tablet-nav="rail"][data-rail="hidden"]) {
+    --rail-w: 0px;
+
+    tablet-nav {
+      display: none;
+    }
+}
+
+/* Bar: along the bottom, lifted above the keyboard or iPadOS's keyboard bar. */
+:where(:root[data-layout="tablet"][data-tablet-nav="bar"]) {
+    tablet-nav {
+      left: 0;
+      right: 0;
+      bottom: var(--keyboard-inset, 0px);
+      flex-direction: row;
+      justify-content: center;
+      align-items: center;
+      padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+      overflow-x: auto;
+      border-top: 1px solid var(--border-0);
+      box-shadow: 0 -2px 8px var(--shadow-color-2);
+    }
+
+    tablet-nav :is(side-buttons, .tablet-nav-head) {
+      display: flex;
+      flex-direction: row;
+      align-items: center;
+      gap: 0;
+    }
+
+    tablet-nav :is(side-buttons > side-button, .tablet-nav-button) {
+      min-width: 40px;
+      padding: 0 9px;
+    }
+
+    tablet-nav .tablet-nav-head {
+      padding-right: 4px;
+      margin-right: 4px;
+      border-right: 1px solid var(--border-0);
+    }
+
+    tablet-nav hr {
+      align-self: stretch;
+      margin: 6px 4px;
+      border-top: 0;
+      border-left: 1px solid var(--border-0);
+    }
+
+    /* No room for it across a portrait tablet; Settings still has it. */
+    tablet-nav side-button[title="Logout"] {
+      display: none;
+    }
+
+    :is(#main_web_ui, #main_mobile_ui) {
+      padding-bottom: calc(64px + env(safe-area-inset-bottom));
+    }
+}
+
+/* The side pane's segmented control: Related, Repeats, Comments, Contents (Z285).
+   Only tablets show it; other layouts show the first tab alone. */
+.side-tabs-bar {
+  display: none;
+}
+
+#{layout.$tablet} .side-tabs-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  gap: 2px;
+  margin: 10px;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--bg-2);
+
+  button {
+    flex: 1;
+    min-height: 36px;
+    padding: 4px 6px;
+    font-size: 13px;
+    border-radius: 8px;
+    box-shadow: none;
+    background: transparent;
+    opacity: 0.7;
+    white-space: nowrap;
+
+    &[aria-selected="true"] {
+      opacity: 1;
+      font-weight: 600;
+      background: var(--panel-1);
+    }
+  }
+}
+
+.side-tabs-body {
+  padding: 0 10px 16px;
+
+  /* Panels such as the Related section set their own display; hidden wins. */
+  > [hidden] {
+    display: none !important;
+  }
+}
+
+.contents-view nav {
+  display: flex;
+  flex-direction: column;
+}
+
+.contents-link {
+  text-align: left;
+  padding: 7px 10px 7px calc(10px + var(--depth, 0) * 14px);
+  border-radius: 7px;
+  border-left: 2px solid transparent;
+  background: transparent;
+  box-shadow: none;
+  font-size: 14px;
+  color: var(--text-1);
+  white-space: normal;
+
+  &.contents-link--current {
+    color: var(--text-0);
+    background: var(--bg-2);
+    border-left-color: var(--accent-0, currentColor);
+  }
+}
+
+.contents-empty {
+  color: var(--text-1);
+  padding: 8px 10px;
 }
 
 nav-view-item {
@@ -1983,4 +2400,57 @@ desktop-dock-host {
 .devices-agents {
   margin: 0.25rem 0 0.5rem;
   padding-left: 1.25rem;
+}
+
+/* Keyboard cheat sheet (Z285): hold ⌘ to see every shortcut, read from the command runner. */
+.shortcut-sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.shortcut-sheet-panel {
+  max-width: min(720px, 100%);
+  max-height: 80vh;
+  overflow-y: auto;
+  padding: 18px 22px;
+  border: 1px solid var(--border-0);
+  border-radius: 14px;
+  background: var(--panel-1, var(--bg-2));
+  box-shadow: 0 20px 40px var(--shadow-color-4, rgba(0, 0, 0, 0.5));
+
+  dl {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 8px 16px;
+    align-items: center;
+    margin: 0;
+    columns: 2;
+  }
+
+  dt {
+    display: flex;
+    gap: 4px;
+    justify-content: flex-end;
+  }
+
+  dd {
+    margin: 0;
+    color: var(--text-0);
+    font-size: 14px;
+  }
+
+  kbd {
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: var(--bg-3, var(--bg-2));
+    color: var(--text-0);
+    font: 600 12px system-ui, sans-serif;
+    white-space: nowrap;
+  }
 }

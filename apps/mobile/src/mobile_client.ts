@@ -11,9 +11,12 @@ import {
     setRightSidebarHost,
 } from '@websoil/engine';
 import { AddItemModal, ItemSearchModal, RightSidebar } from '@zealot/ui';
+import { CommandPaletteModal } from '@zealot/ui/src/common/command_palette_modal';
 import '@zealot/ui/src/shell/mobile_title_bar';
 import '@zealot/ui/src/shell/mobile_pane_switch';
 import { MobileNavigator } from './mobile_navigator';
+import '@zealot/ui/src/shell/tablet_nav';
+import { registerLayoutCommands, installShortcutSheet } from '@zealot/ui/src/shell/shortcuts';
 
 class MobileClient extends BaseElementEmpty {
     render() {
@@ -30,9 +33,16 @@ class MobileClient extends BaseElementEmpty {
         commands.runner.register(ModalCommands.openGlobalSearch, [new Hotkey('o', [CTRL_OR_META_KEY])], () => {
             ItemSearchModal.show();
         });
+        commands.runner.register(ModalCommands.openCommandRunner, [new Hotkey('p', [CTRL_OR_META_KEY])], () => {
+            CommandPaletteModal.show();
+        });
+        // ⌘J, ⌘\, ⌘[ and ⌘] and the hold-⌘ cheat sheet (Z285).
+        registerLayoutCommands();
+        installShortcutSheet();
 
         this.innerHTML = `
         <mobile-title-bar></mobile-title-bar>
+        <tablet-nav></tablet-nav>
         <main id="main_mobile_ui">
             <center-content></center-content>
             <right-sidebar></right-sidebar>

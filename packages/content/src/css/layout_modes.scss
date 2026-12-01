@@ -1,0 +1,10 @@
+// Layout selectors (Z285). The app sets data-layout on the root to phone, tablet or desktop
+// (packages/engine/src/form_factor.ts); styles read it instead of guessing the device from
+// media features. :where() keeps specificity at zero, as the media queries these replace had.
+
+// Phone and tablet: the layouts that used to share the "mobile" media query.
+$touch: ':where(:root[data-layout="phone"], :root[data-layout="tablet"])';
+$phone: ':where(:root[data-layout="phone"])';
+$tablet: ':where(:root[data-layout="tablet"])';
+$desktop: ':where(:root[data-layout="desktop"])';
+$not-phone: ':where(:root:not([data-layout="phone"]))';

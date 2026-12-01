@@ -1,3 +1,4 @@
+@use "../layout_modes.scss" as layout;
 daily-planner-screen,
 weekly-planner-screen,
 monthly-planner-screen,
@@ -153,7 +154,7 @@ time-blocks-screen {
   margin: 0;
 }
 
-@media only screen and (max-width: 768px), only screen and (max-width: 1100px) and (hover: none) and (pointer: coarse) {
+#{layout.$touch} {
   /* On phones the right sidebar (Repeats, planner shortcuts) stacks below the
      planner, so don't pad the planner out to a full screen first (Z195). */
   daily-planner-screen,
@@ -657,7 +658,7 @@ time-blocks-screen {
 /* --- Repeat check-off (Z238 phones, Z253 desktop) --- */
 
 /* A little air around the title pill on desktop (phones keep it flush). */
-@media only screen and (min-width: 769px) and (not ((max-width: 1100px) and (hover: none) and (pointer: coarse))) {
+#{layout.$desktop} {
   .sidebar-repeat-title {
     padding: 2px;
   }
@@ -735,7 +736,7 @@ time-blocks-screen {
   font-size: 0.8rem;
 }
 
-@media only screen and (max-width: 768px), only screen and (max-width: 1100px) and (hover: none) and (pointer: coarse) {
+#{layout.$touch} {
   /* The pill under the header names the view, so the heading is redundant. */
   .sidebar-repeats-title {
     display: none;
@@ -790,7 +791,7 @@ time-blocks-screen {
 
 /* --- Desktop planner header (Z253): `‹ Wed 21 Oct ›` and chips on one row --- */
 
-@media only screen and (min-width: 769px) and (not ((max-width: 1100px) and (hover: none) and (pointer: coarse))) {
+#{layout.$desktop} {
   .planner-header {
     display: flex;
     flex-wrap: wrap;

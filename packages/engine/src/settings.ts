@@ -1,6 +1,8 @@
 export type ItemActionsMode = 'toolbar' | 'menu';
 export type InterfaceSize = 'small' | 'default' | 'large' | 'larger';
 export type StartScreen = 'home' | 'daily' | 'last_item';
+/** Navigation on tablets: a side rail or a bottom bar (Z285). */
+export type TabletNav = 'rail' | 'bar';
 
 export interface Settings {
     theme: 'light' | 'dark';
@@ -9,6 +11,8 @@ export interface Settings {
     item_actions: ItemActionsMode;
     interface_size: InterfaceSize;
     start_screen: StartScreen;
+    /** Tablets only: the side buttons as a rail on the left or a bar along the bottom (Z285). */
+    tablet_nav: TabletNav;
     /** Daily planner: the dropdown attribute its items group by; '' for no grouping (Z277). */
     planner_group_by: string;
     /** Daily planner: integer attributes multiplied into points; empty turns points off (Z277). */
@@ -27,6 +31,7 @@ const DEFAULTS: Settings = {
     item_actions: 'toolbar',
     interface_size: 'default',
     start_screen: 'home',
+    tablet_nav: 'rail',
     planner_group_by: 'Status',
     planner_points_from: [],
     planner_header_types: [],

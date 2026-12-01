@@ -1,9 +1,12 @@
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
-import { Events, Popups } from '@websoil/engine';
+import { Events, Popups, initFormFactor } from '@websoil/engine';
 import { MobileClient } from './mobile_client';
 import { MobileLoginScreen } from './screens/mobile_login_screen';
 import { ServerSetupScreen } from './screens/server_setup_screen';
 import { connectHub, getServerUrl, loadLocalSession } from './mobile_core';
+
+// Decide phone, tablet or desktop layout before anything renders (Z285).
+initFormFactor();
 
 // Mark the document so CSS can distinguish Tauri native app from browser/web mobile view.
 if (typeof (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ !== 'undefined') {
