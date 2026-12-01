@@ -18,3 +18,10 @@ serde_json = "1"
 zealot-local = { path = "../../../crates/zealot-local" }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+# The system opener on iOS: tauri-plugin-opener's Swift half doesn't link under
+# Xcode 27 (its entry point turns private), so `open_external` calls UIKit itself.
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSDictionary"] }
+objc2-ui-kit = { version = "0.3", features = ["UIApplication", "UIResponder"] }

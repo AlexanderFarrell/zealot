@@ -10,6 +10,12 @@ import type { PlannerView } from './navigator';
 export interface LinkOpeners {
     newTab?: (path: string) => void;
     newWindow?: (path: string) => void;
+    /**
+     * Opens a URL that leaves Zealot. The Tauri apps set this to the system
+     * opener, because their webviews silently ignore `window.open` and
+     * `target="_blank"`. Browsers leave it unset and open a new tab.
+     */
+    external?: (url: string) => void;
 }
 
 // The browser default: a tab, and a separate window sized like a popup.
@@ -20,6 +26,56 @@ let openers: LinkOpeners = {
 
 export function setLinkOpeners(next: LinkOpeners): void {
     openers = next;
+}
+
+/** Schemes that may leave the app. Everything else stays in the webview. */
+const EXTERNAL_SCHEMES = new Set(['http:', 'https:', 'mailto:', 'tel:']);
+
+/**
+ * The absolute URL for an href that leaves the app, or null for in-app hrefs:
+ * relative paths, fragments, `zealot:`, `javascript:`, `blob:`, `data:`, and
+ * any http(s) URL on `appOrigin` itself.
+ */
+export function externalUrlFromHref(href: string | null | undefined, appOrigin: string): string | null {
+    if (!href) return null;
+    let url: URL;
+    try {
+        url = new URL(href);
+    } catch {
+        return null; // Relative or malformed: not external.
+    }
+    if (!EXTERNAL_SCHEMES.has(url.protocol)) return null;
+    if ((url.protocol === 'http:' || url.protocol === 'https:') && url.origin === appOrigin) return null;
+    return url.href;
+}
+
+/** Opens `url` outside the app: the system opener in the apps, a new tab in a browser. */
+export function openExternal(url: string): void {
+    if (openers.external) {
+        openers.external(url);
+        return;
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+/**
+ * In the apps, sends every click on an external anchor to the system opener,
+ * so links in rendered content, attribute fields and modals all work without
+ * each one calling `openExternal`. Browsers have no `external` opener and keep
+ * their own link behaviour. Capture phase, so it runs before ProseMirror's and
+ * the screens' click handlers.
+ */
+export function installExternalLinkHandler(doc: Document = document): void {
+    doc.addEventListener('click', (event) => {
+        if (!openers.external || event.defaultPrevented || event.button !== 0) return;
+        const anchor = (event.target as Element | null)?.closest?.('a[href]');
+        if (!anchor) return;
+        const url = externalUrlFromHref(anchor.getAttribute('href'), doc.defaultView?.location.origin ?? '');
+        if (url === null) return;
+        event.preventDefault();
+        event.stopPropagation();
+        openExternal(url);
+    }, true);
 }
 
 export function canOpenInNewTab(): boolean {

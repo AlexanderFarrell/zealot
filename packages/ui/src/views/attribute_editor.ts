@@ -1,4 +1,4 @@
-import { AppPaths, Popups, getLayout, getNavigator, registerLink } from '@websoil/engine';
+import { AppPaths, Popups, getLayout, getNavigator, openExternal, registerLink } from '@websoil/engine';
 import { AttributeAPI } from '@zealot/api/src/attribute';
 import { ItemAPI } from '@zealot/api/src/item';
 import type { Item } from '@zealot/domain/src/item';
@@ -28,6 +28,29 @@ function writeExpanded(expanded: boolean): void {
     } catch {
         // The choice just won't persist.
     }
+}
+
+interface SummaryChipOrder {
+    key: string;
+    href: string | null;
+    label: string;
+}
+
+/** Parent first, then link chips in attribute order, then the rest shortest first. */
+export function sortSummaryChips<T extends SummaryChipOrder>(chips: T[]): T[] {
+    const rank = (chip: SummaryChipOrder): number => (chip.key === 'Parent' ? 0 : chip.href ? 1 : 2);
+    return chips.sort((a, b) => {
+        const byRank = rank(a) - rank(b);
+        if (byRank !== 0 || rank(a) === 1) return byRank;
+        return a.label.length - b.label.length;
+    });
+}
+
+/** The value as a link target when it is one whole http(s) address, else null. */
+export function webAddress(value: unknown): string | null {
+    if (typeof value !== 'string') return null;
+    const text = value.trim();
+    return /^https?:\/\/\S+$/i.test(text) ? text : null;
 }
 
 function numericIds(value: unknown): number[] {
@@ -91,7 +114,7 @@ export class AttributeEditor extends HTMLElement {
         }
 
         this.classList.toggle('attribute-editor-host--expanded', this._expanded);
-        this.appendChild(this._buildSummary(item));
+        this.appendChild(this._buildSummary(item, kinds));
 
         const container = document.createElement('div');
         container.className = 'attribute-editor';
@@ -105,7 +128,7 @@ export class AttributeEditor extends HTMLElement {
         this.appendChild(container);
     }
 
-    private _buildSummary(item: Item): HTMLElement {
+    private _buildSummary(item: Item, kinds: Record<string, AttributeKind>): HTMLElement {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'attribute-summary';
@@ -123,15 +146,21 @@ export class AttributeEditor extends HTMLElement {
             const text = Array.isArray(value)
                 ? value.map((entry) => (typeof entry === 'object' ? JSON.stringify(entry) : String(entry))).join(', ')
                 : typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value);
-            return { key, value, label: key === 'Icon' ? text : `${key}: ${text}`, text };
+            // An attribute holding a web address becomes a link chip (Z287). Text
+            // kinds count too, so Link, PR and Documentation work as they are.
+            const baseType = kinds[key]?.BaseType;
+            const href = baseType === 'url' || baseType === 'text' ? webAddress(value) : null;
+            return { key, value, href, label: key === 'Icon' ? text : `${key}: ${text}`, text };
         }).filter((chip) => chip.text);
-        // Parent leads; the rest go smallest pill first so short ones stay
-        // visible before the scroll.
-        chips.sort((a, b) => {
-            if (a.key === 'Parent' || b.key === 'Parent') return a.key === 'Parent' ? -1 : 1;
-            return a.label.length - b.label.length;
-        });
-        for (const { key, value, label } of chips) {
+        // Parent leads, then links so other attributes can't drown them out;
+        // the rest go smallest pill first so short ones stay visible before
+        // the scroll.
+        sortSummaryChips(chips);
+        for (const { key, value, href, label } of chips) {
+            if (href) {
+                this._appendUrlChip(button, key, href);
+                continue;
+            }
             const parentIds = key === 'Parent' ? numericIds(value) : [];
             if (parentIds.length > 0) {
                 this._appendParentChips(button, parentIds);
@@ -154,6 +183,27 @@ export class AttributeEditor extends HTMLElement {
             void this._render();
         });
         return button;
+    }
+
+    // A link chip for a url attribute: the key and the site, `PR ↗ github.com`.
+    // It opens the address on any screen size and leaves the row as it is.
+    private _appendUrlChip(button: HTMLElement, key: string, href: string): void {
+        let host = '';
+        try {
+            host = new URL(href, window.location.origin).host.replace(/^www\./, '');
+        } catch {
+            // Keep the key alone.
+        }
+        const chip = document.createElement('span');
+        chip.className = 'attribute-summary-chip attribute-summary-chip--url';
+        chip.setAttribute('role', 'link');
+        chip.textContent = host ? `${key} ↗ ${host}` : `${key} ↗`;
+        chip.title = href;
+        chip.addEventListener('click', (event) => {
+            event.stopPropagation();
+            openExternal(new URL(href, window.location.origin).href);
+        });
+        button.appendChild(chip);
     }
 
     // One chip per parent so each can be opened (Z253). The first leads with
@@ -254,8 +304,35 @@ export class AttributeEditor extends HTMLElement {
             controlOptions.kind = kind;
         }
 
+        // A text attribute holding a web address gets the same ↗ button the url
+        // kinds have, live as the value is typed (Z287).
+        let refreshLink: ((value: unknown) => void) | null = null;
+        if (!kind || kind.BaseType === 'text') {
+            controlOptions.onValueChange = (next) => refreshLink?.(next);
+        }
+
         const control = createAttributeValueInput(controlOptions);
         valueSpan.appendChild(control.element);
+        if (!kind || kind.BaseType === 'text') {
+            const link = document.createElement('a');
+            link.className = 'semantic-attribute-link';
+            link.textContent = '↗';
+            link.title = 'Open link';
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            refreshLink = (next) => {
+                const href = webAddress(next);
+                if (href) {
+                    link.href = href;
+                    link.style.display = '';
+                } else {
+                    link.removeAttribute('href');
+                    link.style.display = 'none';
+                }
+            };
+            refreshLink(value);
+            valueSpan.appendChild(link);
+        }
 
         // --- Delete button ---
         const delBtn = document.createElement('button');

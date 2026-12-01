@@ -376,6 +376,7 @@ fn local_server_logs(app: tauri::AppHandle) -> String {
 pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_http::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(local_server::LocalServer::default())
         .invoke_handler(tauri::generate_handler![
             local_server_info,

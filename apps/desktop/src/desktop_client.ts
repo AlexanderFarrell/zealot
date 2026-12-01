@@ -15,6 +15,7 @@ import {
     setRightSidebarHost,
     setToolHost,
     setLinkOpeners,
+    installExternalLinkHandler,
     setTabHistoryController,
 } from '@websoil/engine';
 import { AddItemModal, CommandPaletteModal, ItemSearchModal, RightSidebar, default_side_button_entries, SideButtons } from '@zealot/ui';
@@ -124,7 +125,14 @@ class DesktopClient extends BaseElementEmpty {
         setLinkOpeners({
             newTab: (path) => getDockHost().openInNewTab(path),
             newWindow: (path) => getDockHost().openInNewWindow(path),
+            // The webview ignores window.open, so external links go to the system browser.
+            external: (url) => {
+                void import('@tauri-apps/plugin-opener')
+                    .then(({ openUrl }) => openUrl(url))
+                    .catch((err: unknown) => { console.error('[links] system opener failed', url, err); });
+            },
         });
+        installExternalLinkHandler();
 
         setTabHistoryController({
             canGoBack: () => getDockHost().canGoBack(),

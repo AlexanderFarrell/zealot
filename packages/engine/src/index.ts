@@ -20,7 +20,7 @@ import { setDesktopMode, getDesktopMode, getRemoteHost } from './desktop_mode';
 import { logInfo, logError } from './log';
 import { ZoomCommands, ZOOM_STEPS, ZOOM_DEFAULT, getZoom, setZoom, zoomIn, zoomOut, resetZoom, canZoomIn, canZoomOut, onZoomChange, initZoom, registerZoomCommands } from './ui/zoom';
 import { attach_hotkeys, isApplePlatform } from './ui/hotkeys';
-import { setLinkOpeners, canOpenInNewTab, canOpenInNewWindow, openInNewTab, openInNewWindow, AppPaths, linkOpenActions, linkTarget, openFromEvent, bindLinkOpening, registerLink } from './ui/link_opening';
+import { setLinkOpeners, canOpenInNewTab, canOpenInNewWindow, openInNewTab, openInNewWindow, AppPaths, linkOpenActions, linkTarget, openFromEvent, bindLinkOpening, registerLink, openExternal, externalUrlFromHref, installExternalLinkHandler } from './ui/link_opening';
 
 export {
     api,
@@ -75,6 +75,9 @@ export {
     openFromEvent,
     bindLinkOpening,
     registerLink,
+    openExternal,
+    externalUrlFromHref,
+    installExternalLinkHandler,
     setTabHistoryController,
     getTabHistoryController,
     ToolCommands,
