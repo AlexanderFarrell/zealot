@@ -201,6 +201,29 @@ security cms -D -i /tmp/zealot-ipa/Payload/Zealot.app/embedded.mobileprovision |
 
 ---
 
+### Installing on an older iPad or iPhone (iOS 16 and earlier)
+
+`xcrun devicectl` only drives devices on iOS 17 or later; an iPadOS 16 iPad
+shows in its list by ECID alone and can't be installed to. Use `ios-deploy`
+(`brew install ios-deploy`) over USB instead:
+
+```bash
+ios-deploy -c                                   # find the device and its UDID
+unzip -q -o apps/mobile/src-tauri/gen/apple/build/arm64/Zealot.ipa -d /tmp/zealot-ipa
+security cms -D -i /tmp/zealot-ipa/Payload/Zealot.app/embedded.mobileprovision | grep <udid>   # it's in the profile
+ios-deploy --id <udid> --bundle /tmp/zealot-ipa/Payload/Zealot.app
+```
+
+The device must be in the team's profile (see "New iPhone" above; on an old
+device the UDID is 40 hex characters). Launch the app from the home screen.
+Alexander's iPad Pro 9.7" (iPadOS 16.7.16) is registered.
+
+**Signing over SSH.** Building the `.ipa` in an SSH session fails at CodeSign
+with `errSecInternalComponent`: the login keychain is locked there and macOS
+can't show its prompt. Run `security unlock-keychain
+~/Library/Keychains/login.keychain-db` in that session first, or build in
+Terminal on the Mac itself.
+
 ### Android development
 
 ```bash

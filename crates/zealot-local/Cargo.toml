@@ -1,0 +1,22 @@
+[package]
+name = "zealot-local"
+version.workspace = true
+edition.workspace = true
+
+# The local replica runtime: what the desktop daemon (`zealot-server local`)
+# and the phone app (in-process) both run.
+[dependencies]
+zealot-domain = { path = "../zealot-domain" }
+zealot-app = { path = "../zealot-app" }
+zealot-api = { path = "../zealot-api" }
+zealot-infra = { path = "../zealot-infra" }
+zealot-lua = { path = "../zealot-lua" }
+tokio.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+reqwest.workspace = true
+serde_json.workspace = true

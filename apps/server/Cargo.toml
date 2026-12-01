@@ -11,6 +11,7 @@ zealot-app = {path = "../../crates/zealot-app"}
 zealot-infra = {path = "../../crates/zealot-infra"}
 zealot-lua   = {path = "../../crates/zealot-lua"}
 zealot-client = {path = "../../crates/zealot-client"}
+zealot-local = {path = "../../crates/zealot-local"}
 keyring = { version = "3", features = ["apple-native", "sync-secret-service", "crypto-rust"] }
 tokio.workspace = true
 sqlx.workspace = true

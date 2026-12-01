@@ -8,6 +8,7 @@ Rust library crates for apps.
  - [zealot-app](./zealot-app) - How a Zealot app is structured. Includes repos (database contracts), services (business logic) and ports (capabilities).
  - [zealot-domain](./zealot-domain) - How Zealot's data is structured.
  - [zealot-infra](./zealot-infra) - Implementation of ports (email, auth, desktop notifications, etc.) and repos.
+ - [zealot-local](./zealot-local) - The local replica runtime: the desktop daemon and the phone app's in-process replica.
 
  Concepts:
 

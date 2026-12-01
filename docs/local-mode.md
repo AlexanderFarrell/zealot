@@ -221,6 +221,39 @@ had reached, as this device's user. Then it syncs. Agents' keys are dropped and
 need `replica add-key` again. Whatever reached only the dead hub and no
 surviving device is lost; that is what backups are for.
 
+## The phone (iOS)
+
+Z-E17-010. The phone app runs the same replica inside its own process (the
+`zealot-local` crate's `EmbeddedReplica`), with no separate daemon. Its screens
+call it on `127.0.0.1` at a free port with a local token, the way desktop
+clients call the daemon, and only the replica talks to the hub.
+
+- **Data folder:** `Library/Application Support/com.zealot.app/zealot/` in the
+  app's container: `zealot.db`, `media/`, `replica.json`, `app-token` (the
+  local token), and `logs/app.log` (the place to look on a phone, started
+  afresh past 5 MB).
+- **Setup:** the first screens ask for the hub URL (the API base, as on the
+  web) and then the username, password and this device's name. That's
+  `replica init` in-app: the hub key goes in the iOS Keychain and every scope
+  is copied.
+- **When it syncs:** only while the app runs, because iOS suspends an app
+  seconds after it leaves the screen. It pulls on launch and when it comes
+  back (serving again on a new port if iOS closed the socket), syncs on the
+  daemon's schedule while open, and pushes as it leaves the screen. Offline it
+  keeps working on its own data.
+- **Not a runner:** rules don't run on the phone; the hub runs them (Spec R18).
+- **Not yet:** alarms (Z-E17-010-05, after Z-E17-009), Android (Z-E17-021),
+  push (Z-E17-022), media images on the phone.
+
+To try it in the simulator against a throwaway hub, build with
+`npx tauri ios build --debug --target aarch64-sim` in `apps/mobile`, install it
+with `xcrun simctl install`, then either sign in from the app or, to skip the
+screens, set its data folder up from the Mac with
+`zealot-server replica --data-dir "<container>/Library/Application Support/com.zealot.app/zealot" init --hub http://127.0.0.1:<port> --username <user> --key-store file`
+(`xcrun simctl get_app_container booted com.zealot.app data` gives the
+container). The simulator shares the Mac's network, so the replica's port and
+the hub's are reachable from both sides.
+
 ## What doesn't sync
 
 Derived tables (headings, links, type counts) are rebuilt locally. Sessions,
