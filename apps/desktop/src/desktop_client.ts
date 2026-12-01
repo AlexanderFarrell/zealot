@@ -27,6 +27,8 @@ import { getAPI } from './desktop_core';
 import './desktop_dock_host';
 import { DesktopDockHost, setDockHost, getDockHost } from './desktop_dock_host';
 import { registerLayoutCommands, installShortcutSheet } from '@zealot/ui/src/shell/shortcuts';
+import { registerTabCommands } from '@zealot/ui/src/shell/tab_keys';
+import '@zealot/ui/src/shell/status_bar';
 
 class DesktopClient extends BaseElementEmpty {
     private unlistenMenu: (() => void) | null = null;
@@ -58,6 +60,11 @@ class DesktopClient extends BaseElementEmpty {
         });
         commands.runner.register('New Tab', [new Hotkey('t', [CTRL_OR_META_KEY])], () => getDockHost().openInNewTab('/'));
         commands.runner.register('Close Tab', [new Hotkey('w', [CTRL_OR_META_KEY])], () => getDockHost().closeActiveTab());
+        registerTabCommands({
+            reopen: () => { getDockHost().reopenClosedTab(); },
+            activate: (n) => getDockHost().activateTab(n),
+            cycle: (step) => getDockHost().cycleTab(step),
+        });
         commands.runner.register('Go Back', [new Hotkey('[', [CTRL_OR_META_KEY])], () => nav.goBack());
         commands.runner.register('Go Forward', [new Hotkey(']', [CTRL_OR_META_KEY])], () => nav.goForward());
         // ⌘J and the hold-⌘ cheat sheet (Z285); Back and Forward above stay the dock's.
@@ -72,6 +79,10 @@ class DesktopClient extends BaseElementEmpty {
                     'new-item': ModalCommands.newItem,
                     'new-tab': 'New Tab',
                     'close-tab': 'Close Tab',
+                    'reopen-tab': 'Reopen Closed Tab',
+                    'toggle-left-panel': 'Toggle Left Panel',
+                    'toggle-side-pane': 'Toggle Side Pane',
+                    'focus-mode': 'Toggle Focus Mode',
                     'today-note': NavigationCommands.openTodayNote,
                     'random-item': NavigationCommands.openRandomItem,
                     'go-back': 'Go Back',
@@ -112,6 +123,7 @@ class DesktopClient extends BaseElementEmpty {
             <div class="panel-resize-handle" id="right_resize_handle"></div>
             <right-sidebar></right-sidebar>
         </main>
+        <desktop-status-bar></desktop-status-bar>
         `;
 
         (document.querySelector('side-buttons')! as SideButtons).init(default_side_button_entries());

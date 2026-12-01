@@ -47,6 +47,128 @@ header-bar {
   height: 100%;
 }
 
+// Today's Repeats in the top bar (Z288). Desktop layout only.
+repeats-ring-button {
+  display: none;
+}
+
+#{layout.$desktop} repeats-ring-button:not([hidden]) {
+  display: flex;
+  margin-right: 4px;
+}
+
+header-bar button.repeats-ring-button {
+  position: relative;
+  width: auto;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 8px 0 4px;
+  gap: 6px;
+  border-radius: 999px;
+
+  .repeats-ring {
+    width: 22px;
+    height: 22px;
+    fill: none;
+    stroke-width: 4;
+  }
+
+  .repeats-ring-track {
+    stroke: var(--bg-3);
+  }
+
+  .repeats-ring-arc {
+    stroke: var(--accent-0);
+    stroke-linecap: round;
+    transition: stroke-dasharray 0.3s ease;
+  }
+
+  .repeats-ring-count {
+    font: 600 12px/1 inherit;
+    letter-spacing: 0;
+    font-variant-numeric: tabular-nums;
+  }
+
+  &.is-done .repeats-ring-count {
+    color: var(--accent-1);
+  }
+}
+
+.repeats-popover {
+  position: fixed;
+  z-index: 50;
+  width: 300px;
+  max-height: min(70vh, 560px);
+  overflow: auto;
+  padding: 8px 10px;
+  background: var(--panel-1);
+  border: 1px solid var(--border-0);
+  border-radius: 12px;
+  box-shadow: 0 16px 40px var(--shadow-color-0);
+}
+
+// The active item's Parent chain (Z288). Desktop layout only.
+item-breadcrumb {
+  display: none;
+}
+
+#{layout.$desktop} item-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  flex: 0 1 auto;
+  margin-left: 8px;
+  overflow: hidden;
+  font-size: 13px;
+  white-space: nowrap;
+  color: var(--text-1);
+}
+
+.item-breadcrumb-step {
+  color: var(--text-1);
+  text-decoration: none;
+  padding: 3px 6px;
+  border-radius: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 22ch;
+  flex-shrink: 1;
+  min-width: 3ch;
+
+  &:hover {
+    background: var(--panel-2);
+    color: var(--text-0);
+  }
+}
+
+.item-breadcrumb-here {
+  color: var(--text-0);
+  font-weight: 600;
+  max-width: 36ch;
+  cursor: default;
+
+  &:hover {
+    background: none;
+  }
+}
+
+.item-breadcrumb-sep,
+.item-breadcrumb-gap {
+  opacity: 0.55;
+  flex-shrink: 0;
+}
+
+header-bar button.item-breadcrumb-more {
+  flex-shrink: 0;
+  margin-left: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-3);
+  color: var(--text-0);
+  font: 600 11px/1.4 inherit;
+}
+
 .header-bar-icon-btn {
   width: 28px;
   height: 28px;
@@ -347,10 +469,16 @@ icon-button {
 }
 
 #popup_container {
-  position: absolute;
-  bottom: 0;
-  right: 0;
-  padding: 5px;
+  position: fixed;
+  right: 16px;
+  /* Clear of the desktop status bar (Z288). */
+  bottom: calc(var(--status-bar-h) + 16px);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
 }
 
 #main_web_ui {
@@ -365,7 +493,7 @@ icon-button {
     4px
     var(--right-panel-w);
   grid-template-rows: minmax(0, 1fr);
-  height: calc(100vh - var(--header-bar-h));
+  height: calc(100vh - var(--header-bar-h) - var(--status-bar-h));
   overflow-x: hidden;
   overflow-y: auto;
   transition: grid-template-columns 120ms ease;
@@ -440,9 +568,39 @@ right-sidebar {
 }
 
 popup- {
-  padding: 5px;
-  border-radius: 5px;
-  background-color: var(--bg-3);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 10px 12px 10px 14px;
+  border: 1px solid var(--border-0);
+  border-radius: 10px;
+  background-color: var(--panel-2);
+  box-shadow: 0 10px 28px var(--shadow-color-0);
+  color: var(--text-0);
+  font-size: 14px;
+  line-height: 1.35;
+  pointer-events: auto;
+}
+
+// An action on a popup, such as Undo after a planning drop (Z288).
+popup- .popup-action {
+  flex: none;
+  width: auto;
+  min-height: 0;
+  margin: 0;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent-1);
+  color: var(--bg-0);
+  box-shadow: none;
+  font: 600 13px/1.2 inherit;
+  cursor: pointer;
+
+  &:hover {
+    filter: brightness(1.08);
+  }
 }
 
 popup-.warning {
@@ -1714,7 +1872,6 @@ tablet-nav {
     tablet-nav .repeats-ring-arc {
       stroke: var(--accent-0, currentColor);
       stroke-linecap: round;
-      stroke-dasharray: 0 100;
       transition: stroke-dasharray 0.3s ease;
     }
 }
@@ -1842,7 +1999,7 @@ tablet-nav {
   display: none;
 }
 
-#{layout.$tablet} .side-tabs-bar {
+#{layout.$not-phone} .side-tabs-bar {
   position: sticky;
   top: 0;
   z-index: 1;
@@ -2452,5 +2609,101 @@ desktop-dock-host {
     color: var(--text-0);
     font: 600 12px system-ui, sans-serif;
     white-space: nowrap;
+  }
+}
+
+// Desktop dock tabs (Z288): the screen's icon before the title.
+.zealot-tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.zealot-tab-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  font-size: 13px;
+  line-height: 1;
+
+  img,
+  svg {
+    width: 15px;
+    height: 15px;
+  }
+}
+
+.zealot-tab-close {
+  width: 12px;
+  height: 12px;
+  opacity: 0.7;
+}
+
+// Focus mode (Z288): only the screen. Desktop layout only; Esc or the key again leaves.
+:where(:root[data-layout="desktop"][data-focus]) {
+  --header-bar-h: 0px;
+  --status-bar-h: 0px;
+  --dv-tabs-and-actions-container-height: 0px;
+
+  header-bar,
+  desktop-status-bar,
+  .dv-tabs-and-actions-container {
+    display: none;
+  }
+
+  #main_web_ui,
+  #main_web_ui.left-panel-collapsed,
+  #main_web_ui.right-panel-collapsed,
+  #main_web_ui.left-panel-collapsed.right-panel-collapsed {
+    grid-template-columns: 0px 0px 0px minmax(0, 1fr) 0px 0px;
+  }
+
+  #main_web_ui > :is(side-buttons, desktop-tool-host, web-tool-host, .panel-resize-handle, right-sidebar) {
+    width: 0;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+}
+
+// The desktop app's status bar (Z288).
+desktop-status-bar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: var(--status-bar-h);
+  padding: 0 12px;
+  background: var(--panel-1);
+  border-top: 1px solid var(--border-0);
+  font-size: 12px;
+  line-height: 1;
+  color: var(--text-1);
+  white-space: nowrap;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+
+  .status-bar-spacer {
+    flex: 1;
+  }
+
+  .status-bar-counts {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .status-bar-connection::before {
+    content: "";
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-right: 6px;
+    border-radius: 50%;
+    background: #6fd39a;
+    vertical-align: 1px;
   }
 }

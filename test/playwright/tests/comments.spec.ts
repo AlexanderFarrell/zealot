@@ -26,6 +26,8 @@ async function openComposer(page: Page) {
 }
 
 test('comments start collapsed and open from their heading', async ({ page, createItem }) => {
+  // Phones keep comments under the item; tablet and desktop move them to the side pane (Z288).
+  await page.setViewportSize({ width: 390, height: 844 });
   const title = uniqueTitle('CommentsCollapsed');
   await createItem(title);
   await page.goto(`/item/${encodeURIComponent(title)}`);

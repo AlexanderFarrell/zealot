@@ -1,6 +1,6 @@
 import { DateTime } from 'luxon';
 import { AppPaths, getNavigator, registerDropZone, unregisterDropZonesIn, registerLink, unregisterContextMenuIn } from '@websoil/engine';
-import { AttributeAPI } from '@zealot/api/src/attribute';
+import { planDrop } from '../common/plan_drop';
 import { icons } from '@zealot/content';
 import {
     formatIsoDate,
@@ -9,8 +9,6 @@ import {
     formatMonthTitle,
     formatWeekTitle,
 } from '../screens/planner_shared';
-
-const attrApi = new AttributeAPI('/api');
 
 const WEEKDAY_LABELS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 const MONTH_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -107,7 +105,8 @@ export class CalendarToolView extends HTMLElement {
                     button.classList.add('calendar-tool-day--drop-target');
                 },
                 onDrop: (id) => {
-                    void attrApi.set_value(id, 'Date', formatIsoDate(current));
+                    button.classList.remove('calendar-tool-day--drop-target');
+                    void planDrop(id, { Date: formatIsoDate(current) }, `Date → ${current.toFormat('ccc d LLL')}`);
                 },
                 onDragLeave: () => {
                     button.classList.remove('calendar-tool-day--drop-target');
@@ -162,7 +161,10 @@ export class CalendarToolView extends HTMLElement {
                     if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
                     button.classList.add('calendar-tool-day--drop-target');
                 },
-                onDrop: (id) => { void attrApi.set_value(id, 'Week', formatIsoWeek(w)); },
+                onDrop: (id) => {
+                    button.classList.remove('calendar-tool-day--drop-target');
+                    void planDrop(id, { Week: formatIsoWeek(w) }, `Week → ${formatIsoWeek(w)}`);
+                },
                 onDragLeave: () => {
                     button.classList.remove('calendar-tool-day--drop-target');
                 },
@@ -213,10 +215,8 @@ export class CalendarToolView extends HTMLElement {
                     button.classList.add('calendar-tool-day--drop-target');
                 },
                 onDrop: (id) => {
-                    void Promise.all([
-                        attrApi.set_value(id, 'Month', m),
-                        attrApi.set_value(id, 'Year', year),
-                    ]);
+                    button.classList.remove('calendar-tool-day--drop-target');
+                    void planDrop(id, { Month: m, Year: year }, `Month → ${monthDate.toFormat('LLLL yyyy')}`);
                 },
                 onDragLeave: () => {
                     button.classList.remove('calendar-tool-day--drop-target');

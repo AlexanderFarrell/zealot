@@ -1,5 +1,7 @@
 import { BaseElementEmpty, NavigationCommands, ZoomCommands, canZoomIn, canZoomOut, commands, getTabHistoryController, getZoom, onZoomChange } from "@websoil/engine";
 import { ZealotIcon, icons } from "@zealot/content";
+import "./breadcrumb";
+import "./repeats_ring";
 
 const RIGHT_COLLAPSED_KEY = 'zealot:right-sidebar-collapsed';
 const RIGHT_COLLAPSED_CLASS = 'right-panel-collapsed';
@@ -18,7 +20,9 @@ export class HeaderBar extends BaseElementEmpty {
         </button>
         <button name="back" class="tauri_only header-bar-icon-btn" title="Back" disabled><img src="${icons.back}" alt="Back"></button>
         <button name="forward" class="tauri_only header-bar-icon-btn" title="Forward" disabled><img src="${icons.forward}" alt="Forward"></button>
+        <item-breadcrumb></item-breadcrumb>
         <div class="header-bar-spacer" data-tauri-drag-region></div>
+        <repeats-ring-button></repeats-ring-button>
         <div class="header-bar-zoom tauri_only" role="group" aria-label="Zoom">
             <button name="zoom-out" class="header-bar-icon-btn" title="Zoom out">&#x2212;</button>
             <button name="zoom-level" title="Reset zoom to 100%">100%</button>

@@ -10,6 +10,17 @@ export interface SearchResultDto extends ItemDto {
     snippet?: string;
 }
 
+/** One step of a breadcrumb route. */
+export interface AncestorDto {
+    item_id: number;
+    title: string;
+}
+
+/** The routes above an item, each root first; the first follows each item's first Parent (Z288). */
+export interface AncestorsDto {
+    paths: AncestorDto[][];
+}
+
 export class SearchResult {
     public readonly item: Item;
     public readonly matchScope: SearchScope;
@@ -82,6 +93,11 @@ export class ItemAPI extends BaseAPI {
     async GetChildren(item_id: number): Promise<Item[]> {
         const dtos: ItemDto[] = await get_json(`${this.baseUrl}/item/children/${item_id}`);
         return dtos.map(d => new Item(d));
+    }
+
+    /** Every route above the item through Parent links, from one request. */
+    async GetAncestors(item_id: number): Promise<AncestorsDto> {
+        return await get_json(`${this.baseUrl}/item/id/${item_id}/ancestors`) as AncestorsDto;
     }
 
     async GetRelated(item_id: number): Promise<Item[]> {

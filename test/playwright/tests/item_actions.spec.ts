@@ -34,10 +34,9 @@ test.describe('item actions setting (Z269)', () => {
       await expect(page.locator(ITEM.title)).toHaveText(title);
       await expect(page.locator(BUTTON_ROW)).toBeHidden();
       await expect(page.locator(TITLE_MORE)).toBeVisible();
-      // The comments heading keeps its natural height and sits below the content, as in Toolbar mode.
-      const comments = page.locator('item-screen .item-collection-section h2', { hasText: 'Comments' });
-      await expect(comments).toBeVisible();
-      expect((await comments.boundingBox())!.height).toBeLessThan(60);
+      // On desktop the comments sit in the side pane's Comments tab, whatever the actions mode (Z288).
+      await expect(page.locator('item-screen .item-comments-section')).toBeHidden();
+      await expect(page.locator('right-sidebar .side-tabs-bar').getByRole('tab', { name: 'Comments' })).toBeVisible();
       await page.locator(TITLE_MORE).click();
       for (const label of ['Copy Link', 'Open in New Tab', 'Toggle Content', 'Time Blocks', 'Manage Types', 'Paste Template', 'Archive Item', 'Archive Subtree', 'Delete Item']) {
         await expect(page.locator('.ctx-menu-item', { hasText: label }).first()).toBeVisible();

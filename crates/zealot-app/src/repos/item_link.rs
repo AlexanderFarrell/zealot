@@ -22,6 +22,15 @@ pub trait ItemLinkRepo: Debug + Send + Sync {
 
     fn get_related_item_ids(&self, item_id: &Id, account_id: &Id) -> Result<Vec<Id>, RepoError>;
 
+    /// Every item above `item_id` through Parent links, in one recursive
+    /// query (the mirror of the `under` descendant query). The item itself is
+    /// not included. Cycles terminate; order is unspecified.
+    fn get_ancestor_ids(&self, _item_id: &Id, _account_id: &Id) -> Result<Vec<Id>, RepoError> {
+        Err(RepoError::DatabaseError {
+            err: "ancestor lookup is unsupported by this repository".into(),
+        })
+    }
+
     /// Replaces **all** outgoing links from `item_id` with the given set.
     fn replace_links_for_item(
         &self,

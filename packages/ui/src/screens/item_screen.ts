@@ -1,5 +1,5 @@
 import { createMobilePaneSwitch } from '../shell/mobile_pane_switch';
-import { AppSettings, BaseElementEmpty, getLayout, LAYOUT_CHANGE_EVENT, Popups, commands, getNavigator, AppPaths, canOpenInNewTab, linkOpenActions, openInNewTab, getRightSidebarHost, registerContextMenu, showContextMenu, unregisterContextMenu, unregisterContextMenuIn, type ContextAction } from '@websoil/engine';
+import { ACTIVE_ITEM_TEXT_EVENT, clearActiveItem, setActiveItem, AppSettings, BaseElementEmpty, getLayout, LAYOUT_CHANGE_EVENT, Popups, commands, getNavigator, AppPaths, canOpenInNewTab, linkOpenActions, openInNewTab, getRightSidebarHost, registerContextMenu, showContextMenu, unregisterContextMenu, unregisterContextMenuIn, type ContextAction } from '@websoil/engine';
 import { ItemAPI } from '@zealot/api/src/item';
 import type { Item } from '@zealot/domain/src/item';
 import { ConfirmDialog } from '../common/confirm_dialog';
@@ -104,6 +104,7 @@ export class ItemScreen extends BaseElementEmpty {
     private item: Item | null = null;
     private last_loaded_title: string | null = null;
     private _titleListener: ((title: string) => void) | null = null;
+    private _iconListener: ((make: () => HTMLElement | null) => void) | null = null;
     private _sidebarEl: HTMLElement | null = null;
     private _relatedCount: number | null = null;
     private _saveQueue: ItemSaveQueue | null = null;
@@ -112,7 +113,11 @@ export class ItemScreen extends BaseElementEmpty {
     private _paneSwitch: HTMLElement | null = null;
     private _paneSwitchRowSlot: Comment | null = null;
     private _paneSwitchTitleSlot: Comment | null = null;
-    private readonly _onLayoutChange = (): void => this.placePaneSwitch();
+    private _bottomComments: { host: HTMLElement; itemId: number; built: boolean } | null = null;
+    private readonly _onLayoutChange = (): void => {
+        this.placePaneSwitch();
+        this.buildBottomComments();
+    };
     private _contentEditor: ZealotScriptEditor | null = null;
     private _titleEditor: HTMLElement | null = null;
     private _saveStatus: HTMLElement | null = null;
@@ -125,8 +130,35 @@ export class ItemScreen extends BaseElementEmpty {
         this._titleListener = fn;
     }
 
+    /** The item shown, once loaded (desktop tab drags, Z288). */
+    get itemId(): number | null {
+        return this.item?.ItemID ?? null;
+    }
+
+    /** Hears the item's icon, as a maker for each place that shows it (desktop tabs, Z288). */
+    setIconListener(fn: (make: () => HTMLElement | null) => void): void {
+        this._iconListener = fn;
+    }
+
     onActivated(): void {
         getRightSidebarHost()?.setContent(this._sidebarEl, { label: 'Related', count: this._relatedCount });
+        this.publishActiveItem();
+    }
+
+    /** Tells the shell (breadcrumb, status bar) which item is on screen (Z288). */
+    private publishActiveItem(): void {
+        const item = this.item;
+        if (!item) {
+            clearActiveItem(this);
+            return;
+        }
+        const parents = item.Attributes['Parent'];
+        setActiveItem({
+            id: item.ItemID,
+            title: item.Title,
+            parentIds: Array.isArray(parents) ? parents.filter((p): p is number => typeof p === 'number') : [],
+            text: () => item.Content,
+        }, this);
     }
 
     async render() {
@@ -177,6 +209,7 @@ export class ItemScreen extends BaseElementEmpty {
         this._unregisterPendingWork?.();
         this._unregisterPendingWork = null;
         getRightSidebarHost()?.setContent(null);
+        clearActiveItem(this);
         unregisterContextMenu(this);
         for (const name of ITEM_CONTEXT_COMMANDS) {
             commands.runner.Commands.delete(name);
@@ -189,6 +222,7 @@ export class ItemScreen extends BaseElementEmpty {
         this._sidebarEl = null;
         this._relatedCount = null;
         getRightSidebarHost()?.setContent(null);
+        clearActiveItem(this);
         this.innerHTML = '';
         this.appendChild(new LoadingSpinner());
 
@@ -206,6 +240,7 @@ export class ItemScreen extends BaseElementEmpty {
         }
 
         this.renderItem();
+        this.publishActiveItem();
     }
 
     /** Flush queued user edits without reserializing untouched editor content. */
@@ -290,6 +325,7 @@ export class ItemScreen extends BaseElementEmpty {
             const icon = createItemTitleIconElement(item, { className: 'item-screen-title-icon' });
             iconEl.replaceChildren(...(icon ? [icon] : []));
             iconEl.hidden = !icon;
+            this._iconListener?.(() => createItemTitleIconElement(item));
         };
 
         const onTypesDone = () => {
@@ -394,12 +430,13 @@ export class ItemScreen extends BaseElementEmpty {
         // Children + Related collections — rendered into the right sidebar
         const collectionsEl = document.createElement('section');
         collectionsEl.className = 'item-collections';
-        // Tablets add Repeats, Comments and Contents beside Related (Z285).
+        // Tablet and desktop add Repeats, Comments and Contents beside Related (Z285, Z288).
         const sideTabs = new SideTabsView().init([
             { id: 'related', label: 'Related', build: () => collectionsEl },
-            { id: 'repeats', label: 'Repeats', build: () => buildTodayRepeats() },
+            // Desktop has today's Repeats in the top bar's ring instead (Z288).
+            { id: 'repeats', label: 'Repeats', build: () => buildTodayRepeats(), layouts: ['tablet', 'phone'] },
             { id: 'comments', label: 'Comments', build: () => new CommentsView().init({ scope: { kind: 'item', itemId: item.ItemID } }) },
-            { id: 'contents', label: 'Contents', build: () => new ContentsView().init(contentSection) },
+            { id: 'contents', label: 'Headings', build: () => new ContentsView().init(contentSection) },
         ]);
         this._sidebarEl = sideTabs;
         this._titleListener?.(item.Title);
@@ -413,12 +450,11 @@ export class ItemScreen extends BaseElementEmpty {
         }
 
         const commentsSection = this.buildCollectionSection('Comments', { collapsed: true });
-        // Tablets show comments in the side pane instead (item.scss).
+        // Tablet and desktop show comments in the side pane instead (item.scss), so the
+        // list here is built only on the phone layout, once, and not loaded twice (Z288).
         commentsSection.section.classList.add('item-comments-section');
-        const commentsView = new CommentsView().init({
-            scope: { kind: 'item', itemId: item.ItemID },
-        });
-        commentsSection.content.appendChild(commentsView);
+        this._bottomComments = { host: commentsSection.content, itemId: item.ItemID, built: false };
+        this.buildBottomComments();
         this.appendChild(commentsSection.section);
 
         this.registerItemContextCommands(item, onTypesDone);
@@ -773,6 +809,9 @@ export class ItemScreen extends BaseElementEmpty {
         container.innerHTML = '';
         const editor = new AttributeEditor();
         editor.onIconChange = onIconChange ?? null;
+        editor.onAttributeChange = (key) => {
+            if (key === 'Parent' && this.item === item) this.publishActiveItem();
+        };
         container.appendChild(editor);
         editor.init(item);
     }
@@ -780,6 +819,7 @@ export class ItemScreen extends BaseElementEmpty {
     private renderContent(item: Item, container: HTMLElement): void {
         const editor = document.createElement('zealotscript-editor') as ZealotScriptEditor;
         this._contentEditor = editor;
+        editor.scrollRoom = true;
         if (item.Types.some((t) => t.Name === 'Saved View')) {
             editor.savedView = {
                 viewId: item.ItemID,
@@ -792,6 +832,7 @@ export class ItemScreen extends BaseElementEmpty {
             const value = (e as CustomEvent<string>).detail;
             item.Content = value;
             this._saveQueue?.enqueue({ content: value });
+            window.dispatchEvent(new CustomEvent(ACTIVE_ITEM_TEXT_EVENT, { detail: item.ItemID }));
         });
         const status = document.createElement('span');
         status.className = 'item-save-status tool-muted';
@@ -926,6 +967,14 @@ export class ItemScreen extends BaseElementEmpty {
                 },
             }),
         ]);
+    }
+
+    /** The comments under the item, for the phone layout only (Z288). */
+    private buildBottomComments(): void {
+        const bottom = this._bottomComments;
+        if (!bottom || bottom.built || getLayout() !== 'phone') return;
+        bottom.built = true;
+        bottom.host.appendChild(new CommentsView().init({ scope: { kind: 'item', itemId: bottom.itemId } }));
     }
 
     private buildCollectionSection(

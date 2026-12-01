@@ -23,11 +23,26 @@ export function unregisterDropZonesIn(container: HTMLElement): void {
     }
 }
 
-function getDraggedItemId(e: DragEvent): number | null {
-    const raw = e.dataTransfer?.getData('text/plain');
+/** Drag type carrying an item id, for sources whose text/plain must stay as it is (dock tabs, Z288). */
+export const ITEM_ID_DRAG_TYPE = 'application/x-zealot-item';
+/** Drag type carrying an item title, for wikilinks dragged out of the editor (Z288). */
+export const ITEM_TITLE_DRAG_TYPE = 'application/x-zealot-item-title';
+
+let titleResolver: ((title: string) => Promise<number | null>) | null = null;
+
+/** How a dragged title becomes an item id; set by the UI, which has the item API. */
+export function setDraggedTitleResolver(resolve: (title: string) => Promise<number | null>): void {
+    titleResolver = resolve;
+}
+
+function asId(raw: string | undefined): number | null {
     if (!raw) return null;
     const id = Number(raw);
     return Number.isFinite(id) && id > 0 ? id : null;
+}
+
+function getDraggedItemId(e: DragEvent): number | null {
+    return asId(e.dataTransfer?.getData(ITEM_ID_DRAG_TYPE)) ?? asId(e.dataTransfer?.getData('text/plain'));
 }
 
 function findZoneForTarget(target: EventTarget | null): DropZone | null {
@@ -99,6 +114,13 @@ if (typeof document !== 'undefined') {
         const id = getDraggedItemId(e);
         if (id !== null) {
             zone.onDrop(id);
+            return;
+        }
+        const title = e.dataTransfer?.getData(ITEM_TITLE_DRAG_TYPE);
+        if (title && titleResolver) {
+            void titleResolver(title).then((resolved) => {
+                if (resolved !== null) zone.onDrop(resolved);
+            }, () => { /* Unknown title: nothing to plan. */ });
         }
     });
 

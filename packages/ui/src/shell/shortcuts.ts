@@ -3,6 +3,8 @@ import {
 } from '@websoil/engine';
 import { TabletNavElement } from './tablet_nav';
 import { goBack, goForward } from './history_nav';
+import { installDesktopLayout, registerDesktopLayoutCommands } from './desktop_layout';
+import { installDraggedTitleResolver } from '../common/plan_drop';
 
 /** Command names for the Z285 shortcuts, shown in the palette and the cheat sheet. */
 export const LayoutCommands = {
@@ -42,6 +44,10 @@ export function registerLayoutCommands(): void {
         runner.register(LayoutCommands.goForward, [new Hotkey(']', [CTRL_OR_META_KEY])], goForward);
     }
     runner.register(LayoutCommands.showShortcuts, [], () => ShortcutSheet.open(false));
+    registerDesktopLayoutCommands();
+    installDesktopLayout();
+    // Wikilinks dragged onto planner targets arrive as titles.
+    installDraggedTitleResolver();
 }
 
 /** How long ⌘ must be held alone before the cheat sheet opens. */
@@ -52,9 +58,12 @@ const isMac = isApplePlatform;
 
 /** A hotkey as a person reads it on this platform: ⌘⇧R on Apple devices, Ctrl+Shift+R elsewhere. */
 export function formatHotkey(hotkey: Hotkey): string {
-    const key = hotkey.key.length === 1 ? hotkey.key.toUpperCase() : hotkey.key[0]!.toUpperCase() + hotkey.key.slice(1);
+    // Shift turns [ and ] into { and }, which is what the event reports; show the key printed on the keycap.
+    const raw = hotkey.shift_key ? ({ '{': '[', '}': ']' } as Record<string, string>)[hotkey.key] ?? hotkey.key : hotkey.key;
+    const named: Record<string, string> = { pagedown: 'PageDown', pageup: 'PageUp' };
+    const key = named[raw] ?? (raw.length === 1 ? raw.toUpperCase() : raw[0]!.toUpperCase() + raw.slice(1));
     if (isMac()) {
-        return `${hotkey.ctrl_or_meta_key ? '⌘' : ''}${hotkey.alt_key ? '⌥' : ''}${hotkey.shift_key ? '⇧' : ''}${key}`;
+        return `${hotkey.ctrl_key ? '⌃' : ''}${hotkey.ctrl_or_meta_key ? '⌘' : ''}${hotkey.alt_key ? '⌥' : ''}${hotkey.shift_key ? '⇧' : ''}${key}`;
     }
     return [hotkey.ctrl_or_meta_key && 'Ctrl', hotkey.alt_key && 'Alt', hotkey.shift_key && 'Shift', key].filter(Boolean).join('+');
 }

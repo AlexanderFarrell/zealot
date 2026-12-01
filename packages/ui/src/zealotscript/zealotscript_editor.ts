@@ -425,6 +425,12 @@ function detectWikilinkTrigger(state: EditorState): { from: number; query: strin
 
 export class ZealotScriptEditor extends HTMLElement {
 	private _view: EditorView | null = null;
+	/**
+	 * Keep the cursor off the bottom edge while typing, so a long document is
+	 * written with room below it (Z288). Set before the editor is connected;
+	 * item content uses it, comment boxes don't.
+	 */
+	public scrollRoom = false;
 	private _saveTimer: number | null = null;
 	private _lastValue = "";
 
@@ -837,8 +843,10 @@ export class ZealotScriptEditor extends HTMLElement {
 			plugins: buildPlugins(ZealotSchema),
 		});
 
+		const room = this.scrollRoom ? Math.round(window.innerHeight * 0.3) : 0;
 		this._view = new EditorView(editorContainer, {
 			state,
+			...(room > 0 ? { scrollThreshold: { top: 0, bottom: room, left: 0, right: 0 }, scrollMargin: { top: 5, bottom: room, left: 5, right: 5 } } : {}),
 			nodeViews: {
 				youtube_embed: (node) => new YoutubeEmbedView(node),
 				view_embed: (node, view, getPos) => new ViewEmbedView(node, view, getPos),

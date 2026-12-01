@@ -7,7 +7,7 @@ import { InitCSRFEndpoint, withCsrf, SetApiKey, SetClientLabel, get_json, get_bl
 import { BaseAPIElement, BaseElementEmpty, BaseElement } from './ui/base_element';
 import { Popups } from './ui/popups';
 import * as graphs from './ui/graphs';
-import { Hotkey, CTRL_OR_META_KEY, ALT_KEY, SHIFT_KEY } from './ui/hotkeys';
+import { Hotkey, CTRL_OR_META_KEY, ALT_KEY, SHIFT_KEY, CTRL_KEY } from './ui/hotkeys';
 import { ModalCommands } from './ui/modal_commands';
 import { NavigationCommands, setNavigator, getNavigator, registerNavigationCommands, setTabHistoryController, getTabHistoryController } from './ui/navigator';
 import { ToolCommands, getToolHost, registerToolCommands, setToolHost } from './ui/tool_host';
@@ -32,6 +32,7 @@ export {
     hotkeys,
     Hotkey,
     CTRL_OR_META_KEY,
+    CTRL_KEY,
     ALT_KEY,
     SHIFT_KEY,
     InitCSRFEndpoint,
@@ -113,6 +114,7 @@ export {
 }
 
 export type { DropZone } from './ui/drag_drop'
+export { setDraggedTitleResolver, ITEM_ID_DRAG_TYPE, ITEM_TITLE_DRAG_TYPE } from './ui/drag_drop'
 export type { ContextAction } from './ui/context_menu'
 
 export { registerSettingsSection, getSettingsSections } from './ui/settings_sections';
@@ -120,9 +122,12 @@ export type { SettingsExtension } from './ui/settings_sections';
 export type { Navigator, SettingsSection, PlannerView, TimeBlockView, AppLocation, LocationListener, TabHistoryController } from './ui/navigator'
 export type { ToolHost, ToolShowOptions, ToolView } from './ui/tool_host'
 export type { RightSidebarHost, SideViewMeta } from './ui/right_sidebar_host'
+export { setActiveItem, clearActiveItem, getActiveItem, onActiveItemChange, ACTIVE_ITEM_TEXT_EVENT } from './ui/active_item'
+export type { ActiveItem } from './ui/active_item'
 export type { MobilePane, MobileSide } from './mobile_pane'
 export { initFormFactor, getFormFactor, getLayout, isTouchLayout, decideFormFactor, decideLayout, LAYOUT_CHANGE_EVENT } from './form_factor'
 export type { FormFactor, Layout, DeviceInfo } from './form_factor'
-export type { Settings, ItemActionsMode, InterfaceSize, StartScreen, TabletNav } from './settings'
+export type { Settings, ItemActionsMode, InterfaceSize, StartScreen, TabletNav, ReadableWidth } from './settings'
 export type { DesktopMode } from './desktop_mode'
 export type { LinkOpeners } from './ui/link_opening'
+export type { PopupAction } from './ui/popups'

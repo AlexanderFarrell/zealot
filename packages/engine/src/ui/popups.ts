@@ -2,16 +2,38 @@ import BaseElement from "./base_element";
 
 export type ErrorType = "error" | "warning" | "note";
 
+/** A button on a popup, such as Undo (Z288). */
+export interface PopupAction {
+	label: string,
+	onClick: () => void,
+}
+
 interface PopupInfo {
 	kind: ErrorType,
 	text: string,
 	time_to_live: number,
+	action?: PopupAction,
 }
 
 class Popup extends BaseElement<PopupInfo> {
 	render() {
-		this.innerText = this.data!.text;
+		const text = document.createElement('span');
+		text.className = 'popup-text';
+		text.innerText = this.data!.text;
+		this.replaceChildren(text);
 		this.classList.add(this.data!.kind);
+		const action = this.data!.action;
+		if (action) {
+			const button = document.createElement('button');
+			button.type = 'button';
+			button.className = 'popup-action';
+			button.textContent = action.label;
+			button.addEventListener('click', () => {
+				action.onClick();
+				this.remove();
+			});
+			this.append(button);
+		}
 
 		setTimeout(() => {
 			this.remove();
@@ -29,7 +51,7 @@ export class Popups {
 		document.body.appendChild(Popups.container!);
 	}
 
-	static add(text: string, kind: ErrorType = "note", time_to_live: number = 5) {
+	static add(text: string, kind: ErrorType = "note", time_to_live: number = 5, action?: PopupAction) {
 		// Lazy init
 		if (!Popups.container) {
 			Popups.init()
@@ -38,7 +60,8 @@ export class Popups {
 		Popups.container?.appendChild(new Popup().init({
 			kind,
 			text,
-			time_to_live
+			time_to_live,
+			...(action ? { action } : {}),
 		}))
 	}
 

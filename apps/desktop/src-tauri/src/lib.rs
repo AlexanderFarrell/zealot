@@ -24,6 +24,7 @@ fn menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Menu<R>> 
     let new_item = item(app, "new-item", "New Item", Some("CmdOrCtrl+N"))?;
     let new_tab = item(app, "new-tab", "New Tab", Some("CmdOrCtrl+T"))?;
     let close_tab = item(app, "close-tab", "Close Tab", Some("CmdOrCtrl+W"))?;
+    let reopen_tab = item(app, "reopen-tab", "Reopen Closed Tab", Some("CmdOrCtrl+Shift+T"))?;
     let today_note = item(
         app,
         "today-note",
@@ -42,6 +43,9 @@ fn menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Menu<R>> 
     let time_blocks_day = item(app, "time-blocks-day", "Time Blocks: Today", None)?;
     let time_blocks_week = item(app, "time-blocks-week", "Time Blocks: This Week", None)?;
 
+    let left_panel = item(app, "toggle-left-panel", "Toggle Left Panel", Some("CmdOrCtrl+B"))?;
+    let side_pane = item(app, "toggle-side-pane", "Toggle Right Sidebar", Some("CmdOrCtrl+J"))?;
+    let focus_mode = item(app, "focus-mode", "Focus Mode", Some("CmdOrCtrl+."))?;
     let zoom_in = item(app, "zoom-in", "Zoom In", Some("CmdOrCtrl+="))?;
     let zoom_out = item(app, "zoom-out", "Zoom Out", Some("CmdOrCtrl+-"))?;
     let zoom_reset = item(app, "zoom-reset", "Actual Size", Some("CmdOrCtrl+0"))?;
@@ -74,6 +78,7 @@ fn menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Menu<R>> 
             &new_item,
             &new_tab,
             &close_tab,
+            &reopen_tab,
             &PredefinedMenuItem::separator(app)?,
             &today_note,
             &random_item,
@@ -111,6 +116,10 @@ fn menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Menu<R>> 
             &PredefinedMenuItem::separator(app)?,
             &time_blocks_day,
             &time_blocks_week,
+            &PredefinedMenuItem::separator(app)?,
+            &left_panel,
+            &side_pane,
+            &focus_mode,
             &PredefinedMenuItem::separator(app)?,
             &zoom_in,
             &zoom_out,

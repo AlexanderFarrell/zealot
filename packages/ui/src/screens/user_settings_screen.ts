@@ -1,4 +1,4 @@
-import { AppSettings, BaseElementEmpty, Events, getNavigator, type InterfaceSize, type ItemActionsMode, type Settings, type StartScreen, type TabletNav } from '@websoil/engine';
+import { AppSettings, BaseElementEmpty, Events, getNavigator, type InterfaceSize, type ItemActionsMode, type Settings, type StartScreen, type TabletNav, type ReadableWidth } from '@websoil/engine';
 import { AuthAPI } from '@zealot/api/src/auth';
 import { ItemAPI } from '@zealot/api/src/item';
 import { LoadingSpinner } from '../common/loading_spinner';
@@ -123,12 +123,16 @@ export class UserSettingsScreen extends BaseElementEmpty {
                 { value: 'rail', text: 'Side rail' },
                 { value: 'bar', text: 'Bottom bar' },
             ], 'Applies on tablets. The rail keeps the bottom clear for the keyboard.'),
+            this.preferenceField<ReadableWidth>('readable_width', 'Readable text width', [
+                { value: 'readable', text: 'Readable (about 75 characters)' },
+                { value: 'full', text: 'Full width' },
+            ], 'Applies on desktop. Keeps item text to a comfortable line length on wide windows.'),
         );
         return section;
     }
 
     private preferenceField<T extends string>(
-        key: 'item_actions' | 'interface_size' | 'start_screen' | 'tablet_nav',
+        key: 'item_actions' | 'interface_size' | 'start_screen' | 'tablet_nav' | 'readable_width',
         labelText: string,
         options: Array<{ value: T; text: string }>,
         help: string,
