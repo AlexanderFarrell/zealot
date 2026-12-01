@@ -1,18 +1,15 @@
-import { DateTime } from 'luxon';
 import { AppSettings, LAYOUT_CHANGE_EVENT, getLayout, type TabletNav } from '@websoil/engine';
 import { icons } from '@zealot/content';
-import { RepeatAPI } from '@zealot/api/src/repeat';
 import { CommandPaletteModal } from '../common/command_palette_modal';
 import { SideButtons, default_side_button_entries } from './side_buttons';
 import { goBack } from './history_nav';
+import { createRepeatsRing, drawRepeatsRing, loadTodayRepeats, repeatsProgress, watchRepeats } from './repeats_ring';
 
 /** How the rail shows: icons only, icons with labels, or hidden (Z285). */
 export type RailMode = 'icons' | 'labels' | 'hidden';
 
 const RAIL_KEY = 'zealot_tablet_rail';
 const RAIL_MODES: RailMode[] = ['icons', 'labels', 'hidden'];
-
-const repeatApi = new RepeatAPI('/api');
 
 function readRailMode(): RailMode {
     try {
@@ -40,17 +37,13 @@ function readRailMode(): RailMode {
 export class TabletNavElement extends HTMLElement {
     private unsubscribeSettings: (() => void) | null = null;
     private ring: SVGCircleElement | null = null;
-    private midnightTimer = 0;
+    private stopWatching: (() => void) | null = null;
 
     private readonly onLayoutChange = (): void => {
         this.buildIfTablet();
         this.applyAttributes();
     };
     private readonly onViewport = (): void => this.updateKeyboardInset();
-    private readonly onRepeatChange = (): void => void this.refreshRing();
-    private readonly onVisibility = (): void => {
-        if (document.visibilityState === 'visible') void this.refreshRing();
-    };
 
     connectedCallback(): void {
         this.buildIfTablet();
@@ -59,11 +52,9 @@ export class TabletNavElement extends HTMLElement {
         window.addEventListener(LAYOUT_CHANGE_EVENT, this.onLayoutChange);
         window.visualViewport?.addEventListener('resize', this.onViewport);
         window.visualViewport?.addEventListener('scroll', this.onViewport);
-        document.addEventListener('repeat-status-change', this.onRepeatChange);
-        document.addEventListener('visibilitychange', this.onVisibility);
+        this.stopWatching = watchRepeats(() => void this.refreshRing());
         this.updateKeyboardInset();
         void this.refreshRing();
-        this.scheduleMidnight();
     }
 
     disconnectedCallback(): void {
@@ -72,9 +63,8 @@ export class TabletNavElement extends HTMLElement {
         window.removeEventListener(LAYOUT_CHANGE_EVENT, this.onLayoutChange);
         window.visualViewport?.removeEventListener('resize', this.onViewport);
         window.visualViewport?.removeEventListener('scroll', this.onViewport);
-        document.removeEventListener('repeat-status-change', this.onRepeatChange);
-        document.removeEventListener('visibilitychange', this.onVisibility);
-        window.clearTimeout(this.midnightTimer);
+        this.stopWatching?.();
+        this.stopWatching = null;
     }
 
     /** Steps the rail through icons, labels and hidden, and remembers it on this device. */
@@ -142,23 +132,7 @@ export class TabletNavElement extends HTMLElement {
         const daily = Array.from(buttons.querySelectorAll<HTMLElement>('side-button'))
             .find((button) => button.title === 'Daily Planner');
         if (!daily) return;
-        const ns = 'http://www.w3.org/2000/svg';
-        const svg = document.createElementNS(ns, 'svg');
-        svg.setAttribute('class', 'repeats-ring');
-        svg.setAttribute('viewBox', '0 0 36 36');
-        svg.setAttribute('aria-hidden', 'true');
-        const track = document.createElementNS(ns, 'circle');
-        const arc = document.createElementNS(ns, 'circle');
-        for (const circle of [track, arc]) {
-            circle.setAttribute('cx', '18');
-            circle.setAttribute('cy', '18');
-            circle.setAttribute('r', '16');
-        }
-        track.setAttribute('class', 'repeats-ring-track');
-        arc.setAttribute('class', 'repeats-ring-arc');
-        arc.setAttribute('pathLength', '100');
-        arc.setAttribute('transform', 'rotate(-90 18 18)');
-        svg.append(track, arc);
+        const { svg, arc } = createRepeatsRing();
         daily.prepend(svg);
         daily.classList.add('side-button--ringed');
         this.ring = arc;
@@ -169,26 +143,13 @@ export class TabletNavElement extends HTMLElement {
         const ring = this.ring;
         if (!ring || getLayout() !== 'tablet') return;
         try {
-            const entries = await repeatApi.GetForDay(DateTime.local().startOf('day'));
-            const done = entries.filter((entry) => entry.Status === 'Complete').length;
-            const share = entries.length === 0 ? 0 : (done / entries.length) * 100;
-            ring.setAttribute('stroke-dasharray', `${share} 100`);
-            ring.closest('side-button')?.setAttribute('data-repeats', `${done}/${entries.length}`);
-            ring.closest('svg')!.toggleAttribute('hidden', entries.length === 0);
+            const progress = repeatsProgress((await loadTodayRepeats()).entries);
+            drawRepeatsRing(ring, progress);
+            ring.closest('side-button')?.setAttribute('data-repeats', `${progress.done}/${progress.total}`);
+            ring.closest('svg')!.toggleAttribute('hidden', progress.total === 0);
         } catch {
             // Offline or signed out: leave the ring as it was.
         }
-    }
-
-    /** Redraws the ring just after midnight, when "today" changes. */
-    private scheduleMidnight(): void {
-        window.clearTimeout(this.midnightTimer);
-        const now = DateTime.local();
-        const wait = now.plus({ days: 1 }).startOf('day').diff(now).as('milliseconds') + 1000;
-        this.midnightTimer = window.setTimeout(() => {
-            void this.refreshRing();
-            this.scheduleMidnight();
-        }, wait);
     }
 
     /** Sets the root attributes the tablet styles read: which nav, and the rail's mode. */

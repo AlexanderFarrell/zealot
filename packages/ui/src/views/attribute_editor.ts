@@ -73,6 +73,8 @@ function numericIds(value: unknown): number[] {
 export class AttributeEditor extends HTMLElement {
     private _item: Item | null = null;
     public onIconChange: (() => void) | null = null;
+    /** Called after any attribute is saved, renamed or removed, with its key. */
+    public onAttributeChange: ((key: string) => void) | null = null;
     // One summary line; clicking it reveals the table (Z240, Z253). The choice is
     // remembered per browser so it follows you from item to item.
     private _expanded = readExpanded();
@@ -262,6 +264,8 @@ export class AttributeEditor extends HTMLElement {
                 await attrApi.rename(item.ItemID, key, newKey);
                 item.Attributes[newKey] = item.Attributes[key];
                 delete item.Attributes[key];
+                this.onAttributeChange?.(key);
+                this.onAttributeChange?.(newKey);
                 if (key === 'Icon' || newKey === 'Icon') {
                     this.onIconChange?.();
                 }
@@ -284,6 +288,7 @@ export class AttributeEditor extends HTMLElement {
                 const result = await this._saveValue(item, key, nextValue, kind);
                 if (result === 'saved') {
                     item.Attributes[key] = nextValue;
+                    this.onAttributeChange?.(key);
                     if (key === 'Icon') {
                         this.onIconChange?.();
                     }
@@ -292,6 +297,7 @@ export class AttributeEditor extends HTMLElement {
 
                 if (result === 'removed') {
                     delete item.Attributes[key];
+                    this.onAttributeChange?.(key);
                     if (key === 'Icon') {
                         this.onIconChange?.();
                     }
@@ -343,6 +349,7 @@ export class AttributeEditor extends HTMLElement {
             try {
                 await attrApi.remove(item.ItemID, key);
                 delete item.Attributes[key];
+                this.onAttributeChange?.(key);
                 if (key === 'Icon') {
                     this.onIconChange?.();
                 }
@@ -403,6 +410,7 @@ export class AttributeEditor extends HTMLElement {
             try {
                 await attrApi.set_value(item.ItemID, k, v);
                 item.Attributes[k] = v;
+                this.onAttributeChange?.(k);
                 if (k === 'Icon') {
                     this.onIconChange?.();
                 }

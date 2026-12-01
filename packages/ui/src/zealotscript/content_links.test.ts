@@ -58,3 +58,14 @@ describe("opening content links", () => {
 		expect(event.defaultPrevented).toBe(false);
 	});
 });
+
+describe("draggedWikilinkTitle (Z288)", () => {
+	it("finds the item a dragged wikilink points at, from its text node", async () => {
+		const { draggedWikilinkTitle } = await import("./content_links");
+		document.body.innerHTML = `<p><a href="zealot://item/Z134%20Restore#Goal">Z134</a> <a href="https://example.com">x</a></p>`;
+		const link = document.querySelector("a")!;
+		expect(draggedWikilinkTitle(link.firstChild)).toBe("Z134 Restore");
+		expect(draggedWikilinkTitle(document.querySelectorAll("a")[1]!)).toBeNull();
+		expect(draggedWikilinkTitle(document.querySelector("p")!)).toBeNull();
+	});
+});

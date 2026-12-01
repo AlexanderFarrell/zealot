@@ -229,8 +229,8 @@ test('shared attribute Icon inputs outside the item screen also use the shortcod
 });
 
 test('the shortcode picker includes icon entries and inserts icon refs', async ({ page, createItem }) => {
-  // Z234: the picker opens below the fold in the bottom-docked composer, so its options cannot be clicked.
-  test.fail(true, 'Z234 shortcode picker is not kept inside the viewport');
+  // At desktop width the composer sits in the side pane (Z288), where the picker fits. Z234 (the
+  // picker opening below the fold of the bottom-docked composer) still applies on phones.
   const title = uniqueTitle('IconPicker');
   await createItem(title);
 
@@ -254,8 +254,8 @@ test('the shortcode picker includes icon entries and inserts icon refs', async (
 });
 
 test('the shortcode picker hides shadowed collisions and keeps winning source precedence', async ({ page, createItem }) => {
-  // Z234: the picker opens below the fold in the bottom-docked composer, so its options cannot be clicked.
-  test.fail(true, 'Z234 shortcode picker is not kept inside the viewport');
+  // At desktop width the composer sits in the side pane (Z288), where the picker fits. Z234 (the
+  // picker opening below the fold of the bottom-docked composer) still applies on phones.
   const title = uniqueTitle('TargetPicker');
   await createItem(title);
 

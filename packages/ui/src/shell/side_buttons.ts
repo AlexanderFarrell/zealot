@@ -6,10 +6,9 @@ import {
     getNavigator, bindLinkOpening, linkOpenActions,
 } from '@websoil/engine';
 import type { ContextAction } from '@websoil/engine';
-import { AttributeAPI } from '@zealot/api/src/attribute';
+import { planDrop } from '../common/plan_drop';
 import { icons } from '@zealot/content';
 
-const attrApi = new AttributeAPI('/api');
 
 const todayIso    = () => DateTime.local().toISODate()!;
 const thisWeekIso = () => DateTime.local().toFormat("kkkk-'W'WW");
@@ -131,7 +130,7 @@ export function default_side_button_entries(): SideButtonEntry[] {
                 { label: "Yesterday", onClick: () => getNavigator().openPlanner('daily', DateTime.local().minus({ days: 1 }).toISODate()!) },
                 { label: "Tomorrow",  onClick: () => getNavigator().openPlanner('daily', DateTime.local().plus({ days: 1 }).toISODate()!) },
             ],
-            DropAction: (id) => { void attrApi.set_value(id, 'Date', todayIso()); },
+            DropAction: (id) => { void planDrop(id, { Date: todayIso() }, `Date → ${DateTime.local().toFormat('ccc d LLL')}`); },
         },
         {
             Title: "Weekly Planner",
@@ -142,7 +141,7 @@ export function default_side_button_entries(): SideButtonEntry[] {
                 { label: "Last Week", onClick: () => getNavigator().openPlanner('weekly', DateTime.local().minus({ weeks: 1 }).toFormat("kkkk-'W'WW")) },
                 { label: "Next Week", onClick: () => getNavigator().openPlanner('weekly', DateTime.local().plus({ weeks: 1 }).toFormat("kkkk-'W'WW")) },
             ],
-            DropAction: (id) => { void attrApi.set_value(id, 'Week', thisWeekIso()); },
+            DropAction: (id) => { void planDrop(id, { Week: thisWeekIso() }, `Week → ${thisWeekIso()}`); },
         },
         {
             Title: "Monthly Planner",
@@ -155,8 +154,7 @@ export function default_side_button_entries(): SideButtonEntry[] {
             ],
             DropAction: (id) => {
                 const now = DateTime.local();
-                void attrApi.set_value(id, 'Month', now.month);
-                void attrApi.set_value(id, 'Year', now.year);
+                void planDrop(id, { Month: now.month, Year: now.year }, `Month → ${now.toFormat('LLLL yyyy')}`);
             },
         },
         {
@@ -168,7 +166,7 @@ export function default_side_button_entries(): SideButtonEntry[] {
                 { label: "Last Year", onClick: () => getNavigator().openPlanner('annual', String(DateTime.local().year - 1)) },
                 { label: "Next Year", onClick: () => getNavigator().openPlanner('annual', String(DateTime.local().year + 1)) },
             ],
-            DropAction: (id) => { void attrApi.set_value(id, 'Year', DateTime.local().year); },
+            DropAction: (id) => { void planDrop(id, { Year: DateTime.local().year }, `Year → ${DateTime.local().year}`); },
         },
         null,
         {

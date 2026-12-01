@@ -127,13 +127,14 @@ describe("ItemAPI relations", () => {
         await api.GetChildren(1);
         await api.GetRelated(1);
         await api.GetBacklinks(1);
+        await api.GetAncestors(1);
         await api.GetRecent(5, 10);
         await api.Filter([{ key: "Status", op: "eq", value: "Working", list_mode: "Any" }]);
         expect(requests.map(r => r.url)).toEqual([
             "/api/item/children/1", "/api/item/related/1", "/api/item/backlinks/1",
-            "/api/item/recent?limit=5&offset=10", "/api/item/filter",
+            "/api/item/id/1/ancestors", "/api/item/recent?limit=5&offset=10", "/api/item/filter",
         ]);
-        expect(requests[4]?.body).toEqual({ filters: [{ key: "Status", op: "eq", value: "Working", list_mode: "Any" }] });
+        expect(requests[5]?.body).toEqual({ filters: [{ key: "Status", op: "eq", value: "Working", list_mode: "Any" }] });
     });
 
     it("deletes, assigns types, rebuilds links", async () => {

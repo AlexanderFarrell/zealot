@@ -22,6 +22,8 @@ pub mod sqlite;
 #[cfg(test)]
 mod archive_tests;
 #[cfg(test)]
+mod ancestor_tests;
+#[cfg(test)]
 mod id_lease_tests;
 #[cfg(test)]
 mod sync_tests;

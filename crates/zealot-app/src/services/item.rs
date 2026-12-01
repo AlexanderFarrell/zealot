@@ -517,6 +517,32 @@ impl ItemService {
         self.visible_item_ids(&ids, include_archived, account)
     }
 
+    /// The routes from `item_id` up to its roots through Parent links, each
+    /// root first and ending at the item's own Parent. The first route
+    /// follows each item's first Parent (as ordered in its `Parent`
+    /// attribute); the rest are the other routes, at most `MAX_ANCESTOR_PATHS`
+    /// in all. Archived ancestors are kept: they still place the item. An
+    /// item with no Parent has no routes.
+    pub fn get_ancestor_paths(
+        &self,
+        item_id: &Id,
+        account: &Account,
+    ) -> Result<Vec<AncestorRoute>, ItemServiceError> {
+        let mut ids = self
+            .item_link_repo
+            .get_ancestor_ids(item_id, &account.account_id)
+            .map_err(ItemServiceError::Repo)?;
+        ids.push(*item_id);
+        let items = self.hydrate_item_ids(&ids, account)?;
+        if !items.iter().any(|i| i.item_id == *item_id) {
+            return Err(ItemServiceError::NotFound);
+        }
+        let by_id: HashMap<Id, &Item> = items.iter().map(|i| (i.item_id, i)).collect();
+        Ok(ancestor_paths(*item_id, &|id| {
+            by_id.get(&id).map(|item| (item.title.clone(), ordered_parent_ids(item)))
+        }))
+    }
+
     pub fn get_related_items(
         &self,
         item_id: &Id,
@@ -1809,9 +1835,149 @@ fn parse_filters(
         .collect()
 }
 
+
+/// One breadcrumb route: (id, title) pairs, root first.
+pub type AncestorRoute = Vec<(Id, String)>;
+/// An item's title and ordered Parent ids, or `None` when it isn't visible.
+pub type AncestorLookup<'a> = &'a dyn Fn(Id) -> Option<(String, Vec<Id>)>;
+
+/// Most breadcrumb routes returned for one item.
+pub const MAX_ANCESTOR_PATHS: usize = 8;
+/// Deepest Parent chain followed.
+const MAX_ANCESTOR_DEPTH: usize = 64;
+
+/// An item's Parents in the order its `Parent` attribute lists them, then any
+/// Parent link the attribute doesn't name.
+fn ordered_parent_ids(item: &Item) -> Vec<Id> {
+    let mut ordered: Vec<Id> = match item.attributes.get("Parent") {
+        Some(Attribute::List(values)) => values
+            .iter()
+            .filter_map(|v| match v {
+                AttributeScalar::Item(id) => Some(*id),
+                _ => None,
+            })
+            .collect(),
+        Some(Attribute::Scalar(AttributeScalar::Item(id))) => vec![*id],
+        _ => Vec::new(),
+    };
+    for id in item.parent_ids() {
+        if !ordered.contains(&id) {
+            ordered.push(id);
+        }
+    }
+    ordered
+}
+
+/// Root-first routes above `start`, first-Parent route first. `lookup` gives
+/// an item's title and ordered Parents, or `None` when it isn't visible.
+/// Cycles and unknown Parents end a route where they are met.
+pub fn ancestor_paths(start: Id, lookup: AncestorLookup) -> Vec<AncestorRoute> {
+    let mut out: Vec<AncestorRoute> = Vec::new();
+    // Each route is built leaf-up: the item's Parent first, its root last.
+    let mut stack: Vec<Vec<Id>> = vec![vec![start]];
+    while let Some(route) = stack.pop() {
+        if out.len() >= MAX_ANCESTOR_PATHS {
+            break;
+        }
+        let top = *route.last().expect("route is never empty");
+        let parents: Vec<Id> = lookup(top)
+            .map(|(_, p)| p)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| !route.contains(p) && lookup(*p).is_some())
+            .collect();
+        if parents.is_empty() || route.len() > MAX_ANCESTOR_DEPTH {
+            if route.len() > 1 {
+                out.push(
+                    route[1..]
+                        .iter()
+                        .rev()
+                        .filter_map(|id| lookup(*id).map(|(title, _)| (*id, title)))
+                        .collect(),
+                );
+            }
+            continue;
+        }
+        // Pushed in reverse so the first Parent is explored first.
+        for parent in parents.into_iter().rev() {
+            let mut next = route.clone();
+            next.push(parent);
+            stack.push(next);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ItemService, ItemServiceError, REGEX_SCAN_BATCH, scan_regex_matches};
+
+    mod ancestors {
+        use super::super::{MAX_ANCESTOR_PATHS, ancestor_paths};
+        use std::collections::HashMap;
+        use zealot_domain::common::id::Id;
+
+        fn id(n: i64) -> Id {
+            Id::try_from(n).unwrap()
+        }
+
+        /// Paths for item `start` over a graph of (item, parents) pairs, as ids.
+        fn paths(graph: &[(i64, &[i64])], start: i64) -> Vec<Vec<i64>> {
+            let map: HashMap<i64, Vec<i64>> =
+                graph.iter().map(|(i, p)| (*i, p.to_vec())).collect();
+            let lookup = |item: Id| {
+                let n = i64::from(item);
+                map.get(&n).map(|p| (format!("T{n}"), p.iter().map(|x| id(*x)).collect()))
+            };
+            ancestor_paths(id(start), &lookup)
+                .into_iter()
+                .map(|route| route.into_iter().map(|(i, _)| i64::from(i)).collect())
+                .collect()
+        }
+
+        #[test]
+        fn single_chain_is_root_first() {
+            assert_eq!(paths(&[(4, &[3]), (3, &[2]), (2, &[1]), (1, &[])], 4), vec![vec![1, 2, 3]]);
+        }
+
+        #[test]
+        fn no_parent_means_no_routes() {
+            assert!(paths(&[(1, &[])], 1).is_empty());
+        }
+
+        #[test]
+        fn first_parent_route_comes_first() {
+            let g: &[(i64, &[i64])] = &[(5, &[3, 4]), (3, &[1]), (4, &[2]), (1, &[]), (2, &[])];
+            assert_eq!(paths(g, 5), vec![vec![1, 3], vec![2, 4]]);
+        }
+
+        #[test]
+        fn cycle_ends_the_route() {
+            let g: &[(i64, &[i64])] = &[(3, &[2]), (2, &[1]), (1, &[2])];
+            assert_eq!(paths(g, 3), vec![vec![1, 2]]);
+        }
+
+        #[test]
+        fn invisible_parent_is_skipped() {
+            // 9 is not in the graph: another account's item, or deleted.
+            assert_eq!(paths(&[(2, &[9, 1]), (1, &[])], 2), vec![vec![1]]);
+        }
+
+        #[test]
+        fn routes_are_capped() {
+            // A diamond ladder doubles the routes at every level.
+            let mut g: Vec<(i64, Vec<i64>)> = vec![(100, vec![])];
+            for level in 0..6 {
+                let (a, b) = (level * 2 + 1, level * 2 + 2);
+                let up = if level == 5 { vec![100] } else { vec![a + 2, b + 2] };
+                g.push((a, up.clone()));
+                g.push((b, up));
+            }
+            g.push((0, vec![1, 2]));
+            let refs: Vec<(i64, &[i64])> = g.iter().map(|(i, p)| (*i, p.as_slice())).collect();
+            assert_eq!(paths(&refs, 0).len(), MAX_ANCESTOR_PATHS);
+        }
+    }
 
     #[test]
     fn extract_wiki_link_titles_basic() {

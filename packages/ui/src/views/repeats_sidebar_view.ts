@@ -20,7 +20,30 @@ const repeatLabels: Record<RepeatStatusType, string> = {
 };
 
 export class RepeatsSidebarView extends HTMLElement {
+    private date: import('luxon').DateTime | null = null;
+    /**
+     * A Repeat ticked somewhere else (the top-bar ring, another pane) reloads
+     * this list, so every list of the day agrees (Z288).
+     */
+    private readonly onOutsideChange = (event: Event): void => {
+        if (!this.date || (event.target instanceof Node && this.contains(event.target))) return;
+        const date = this.date;
+        void repeatApi.GetForDay(date).then(
+            (entries) => { if (this.isConnected) this.init(entries, date); },
+            () => { /* Keep what is shown; the next change tries again. */ },
+        );
+    };
+
+    connectedCallback(): void {
+        document.addEventListener('repeat-status-change', this.onOutsideChange);
+    }
+
+    disconnectedCallback(): void {
+        document.removeEventListener('repeat-status-change', this.onOutsideChange);
+    }
+
     init(entries: RepeatEntry[], date: import('luxon').DateTime): this {
+        this.date = date;
         this.innerHTML = '';
 
         const container = document.createElement('div');

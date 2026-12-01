@@ -412,11 +412,17 @@ item-view {
 
 .item-collections {
   display: grid;
+  /* One column no wider than the pane: a long unbreakable line must not widen it (Z288). */
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 16px;
 }
 
 .item-collection-section {
   display: grid;
+  /* One column no wider than the pane: a long unbreakable line must not widen it (Z288). */
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 8px;
 }
 
@@ -426,6 +432,9 @@ item-view {
 
 .item-collection-content {
   display: grid;
+  /* One column no wider than the pane: a long unbreakable line must not widen it (Z288). */
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 8px;
 }
 
@@ -448,6 +457,7 @@ item-view {
 .item-card-list {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   gap: 6px;
 }
 
@@ -458,6 +468,7 @@ item-view {
 .item-card-group {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   gap: 4px;
 }
 
@@ -481,6 +492,7 @@ item-view {
 .item-card {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   /* WebKit's button default is align-items: flex-start, which shrinks the header
      to its content and crushes the flex: 1 title to a character wide on iOS. */
   align-items: stretch;
@@ -553,6 +565,7 @@ item-view {
 }
 
 .item-card__type {
+  min-width: 0;
   font-size: 11px;
   color: var(--text-1);
   overflow: hidden;
@@ -1346,7 +1359,23 @@ attribute-editor:not(.attribute-editor-host--expanded) .attribute-editor {
     margin-left: 6px;
   }
 
-  item-screen .item-comments-section {
-    display: none;
-  }
+}
+
+// Comments live in the side pane's Comments tab on tablet and desktop (Z285, Z288).
+#{layout.$not-phone} item-screen .item-comments-section {
+  display: none;
+}
+
+// Readable width (Z288): item text near 75 characters a line on wide desktop windows,
+// unless the item's own view mode (narrow, reader, wide) says otherwise.
+:where(:root[data-layout="desktop"][data-readable="readable"]) item-screen:not(.item-screen--narrow, .item-screen--reader, .item-screen--wide) {
+  max-width: 80ch;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+// Room to scroll past the end of an item, so its last line can sit mid-screen
+// while you write (Z288). Phones keep their layout; the keyboard covers the bottom there.
+#{layout.$not-phone} item-screen {
+  padding-bottom: 40vh;
 }

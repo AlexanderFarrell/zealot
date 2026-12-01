@@ -132,6 +132,38 @@ impl ItemLinkRepo for ItemLinkSqliteRepo {
         })
     }
 
+    fn get_ancestor_ids(&self, item_id: &Id, account_id: &Id) -> Result<Vec<Id>, RepoError> {
+        let item_id_val = i64::from(*item_id);
+        let account_id_val = i64::from(*account_id);
+        let pool = self.pool.clone();
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async move {
+                // UNION terminates Parent cycles; the depth cap bounds a runaway chain.
+                let ids = sqlx::query_scalar::<_, i64>(
+                    "WITH RECURSIVE a(id, depth) AS (
+                        SELECT CAST(?1 AS INTEGER), 0
+                        UNION
+                        SELECT l.second_item_id, a.depth + 1
+                        FROM item_item_link l
+                        JOIN a ON l.first_item_id = a.id
+                        JOIN item parent ON parent.item_id = l.second_item_id
+                        WHERE l.relationship = 'parent' AND a.depth < 64
+                          AND (parent.scope_id IN (SELECT scope_id FROM scope_member WHERE account_id = ?2) AND parent.deleted IS NULL)
+                    )
+                    SELECT DISTINCT id FROM a WHERE id <> ?1 ORDER BY id",
+                )
+                .bind(item_id_val)
+                .bind(account_id_val)
+                .fetch_all(&pool)
+                .await
+                .map_err(RepoError::from)?;
+                ids.into_iter()
+                    .map(|id| Id::try_from(id).map_err(|err| RepoError::DatabaseError { err: err.to_string() }))
+                    .collect()
+            })
+        })
+    }
+
     fn get_related_item_ids(&self, item_id: &Id, account_id: &Id) -> Result<Vec<Id>, RepoError> {
         let item_id_val = i64::from(*item_id);
         let account_id_val = i64::from(*account_id);

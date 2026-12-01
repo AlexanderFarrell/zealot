@@ -90,15 +90,15 @@ test.describe('tablet side pane, landscape', () => {
     expect(side.x + side.width).toBeLessThanOrEqual(1024 + 1);
 
     const tabs = sidebar.locator('.side-tabs-bar');
-    await expect(tabs.getByRole('tab')).toHaveText(['Related', 'Repeats', 'Comments', 'Contents']);
+    await expect(tabs.getByRole('tab')).toHaveText(['Related', 'Repeats', 'Comments', 'Headings']);
 
     // Comments move from under the item into the side pane.
     await expect(page.locator('item-screen .item-comments-section')).toBeHidden();
     await tabs.getByRole('tab', { name: 'Comments' }).click();
     await expect(sidebar.locator('[data-side-panel="comments"]')).toBeVisible();
 
-    // Contents lists the headings and jumps to one.
-    await tabs.getByRole('tab', { name: 'Contents' }).click();
+    // Headings lists the item's headings and jumps to one.
+    await tabs.getByRole('tab', { name: 'Headings' }).click();
     await expect(sidebar.locator('[data-side-panel="related"]')).toBeHidden();
     const links = sidebar.locator('.contents-link');
     await expect(links).toHaveText(['Goal', 'Problem', 'Direction']);
@@ -112,7 +112,7 @@ test.describe('tablet side pane, landscape', () => {
     await createOwnItem(other, '# Only');
     await page.goto(`/item/${encodeURIComponent(other)}`);
     await expect(page.locator(ITEM.title)).toContainText(other);
-    await expect(page.locator('right-sidebar .side-tabs-bar').getByRole('tab', { name: 'Contents' })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('right-sidebar .side-tabs-bar').getByRole('tab', { name: 'Headings' })).toHaveAttribute('aria-selected', 'true');
   });
 });
 

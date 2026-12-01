@@ -46,6 +46,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/random", get(get_random_item))
         .route("/title/{title}", get(get_by_title))
         .route("/id/{item_id}", get(get_by_id))
+        .route("/id/{item_id}/ancestors", get(get_ancestors))
         .route("/id/{item_id}/export/pdf", get(export_pdf))
         .route("/id/{item_id}/export/docx", get(export_docx))
         .route("/search", get(search_items))
@@ -356,6 +357,44 @@ async fn get_children(
         .get_children_with_archived(&id, params.include_archived, &account)
         .map_err(item_service_err)?;
     Ok(Json(items.iter().map(ItemDto::from).collect()))
+}
+
+/// One step of a breadcrumb route.
+#[derive(serde::Serialize)]
+struct AncestorDto {
+    item_id: i64,
+    title: String,
+}
+
+/// The routes above an item, root first, first-Parent route first (Z288).
+#[derive(serde::Serialize)]
+struct AncestorsDto {
+    paths: Vec<Vec<AncestorDto>>,
+}
+
+async fn get_ancestors(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    Path(item_id): Path<i64>,
+) -> Result<Json<AncestorsDto>, HttpError> {
+    let account = require_account(&actor)?;
+    let id = parse_item_id(item_id)?;
+    let paths = state
+        .services
+        .item
+        .get_ancestor_paths(&id, &account)
+        .map_err(item_service_err)?;
+    Ok(Json(AncestorsDto {
+        paths: paths
+            .into_iter()
+            .map(|route| {
+                route
+                    .into_iter()
+                    .map(|(item_id, title)| AncestorDto { item_id: item_id.into(), title })
+                    .collect()
+            })
+            .collect(),
+    }))
 }
 
 async fn get_related(

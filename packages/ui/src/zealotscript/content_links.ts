@@ -1,4 +1,4 @@
-import { AppPaths, linkOpenActions, linkTarget, openFromEvent, showContextMenu } from "@websoil/engine";
+import { AppPaths, ITEM_TITLE_DRAG_TYPE, linkOpenActions, linkTarget, openFromEvent, showContextMenu } from "@websoil/engine";
 
 /**
  * The app path a link in item content points to: a wikilink to an item or a
@@ -60,7 +60,33 @@ export function showContentLinkMenu(event: MouseEvent): boolean {
 }
 
 /** ProseMirror `handleDOMEvents` for content links; shared by the viewer and editor. */
+/** The item title a dragged wikilink points at, or null (Z288). */
+export function draggedWikilinkTitle(target: EventTarget | null): string | null {
+	const node = target as (Node & { parentElement?: Element | null }) | null;
+	// A text drag starts on the text node; its link is the parent.
+	const el = (node && node.nodeType === 3 ? node.parentElement : node) as Element | null;
+	if (!el || typeof el.closest !== "function") return null;
+	const href = el.closest("a[href^='zealot://item/']")?.getAttribute("href");
+	if (!href) return null;
+	const raw = href.slice("zealot://item/".length).split("#")[0] ?? "";
+	let title = raw;
+	try {
+		title = decodeURIComponent(raw);
+	} catch {
+		// A title with a bare % is stored as written.
+	}
+	return title || null;
+}
+
 export const contentLinkDomEvents = {
+	// A wikilink dragged out of the editor can be dropped on a planner or calendar day (Z288).
+	dragstart: (_view: unknown, event: Event): boolean => {
+		const title = draggedWikilinkTitle(event.target);
+		const transfer = (event as DragEvent).dataTransfer;
+		if (title && transfer) transfer.setData(ITEM_TITLE_DRAG_TYPE, title);
+		// Let the editor carry on with its own drag.
+		return false;
+	},
 	auxclick: (_view: unknown, event: Event): boolean =>
 		isMouseEvent(event) && openContentLinkFromEvent(event),
 	mousedown: (_view: unknown, event: Event): boolean => {

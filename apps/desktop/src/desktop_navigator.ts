@@ -1,10 +1,46 @@
 import { DateTime } from 'luxon';
 import type { AppLocation, LocationListener, Navigator, PlannerView, SettingsSection, TimeBlockView } from '@websoil/engine';
+import { icons } from '@zealot/content';
 import { getDockHost } from './desktop_dock_host';
 
 function hookTitleListener(screen: HTMLElement, onTitle: (title: string) => void): void {
     const s = screen as HTMLElement & { setTitleListener?(fn: (t: string) => void): void };
     s.setTitleListener?.(onTitle);
+}
+
+/** Makes a tab icon; null falls back to the tab's default. */
+export type IconMaker = () => HTMLElement | null;
+
+function hookIconListener(screen: HTMLElement, onIcon: (make: IconMaker) => void): void {
+    const s = screen as HTMLElement & { setIconListener?(fn: (make: IconMaker) => void): void };
+    s.setIconListener?.(onIcon);
+}
+
+function imageIcon(src: string): IconMaker {
+    return () => {
+        const img = document.createElement('img');
+        img.src = src;
+        img.alt = '';
+        return img;
+    };
+}
+
+/** The tab icon for a screen (Z288); item screens replace it with the item's own icon once loaded. */
+export function iconForLocation(loc: AppLocation): IconMaker {
+    switch (loc.kind) {
+        case 'home': return imageIcon(icons.home);
+        case 'item': return imageIcon(icons.doc);
+        case 'planner':
+            return imageIcon({ daily: icons.today, weekly: icons.week, monthly: icons.moon, annual: icons.sun }[loc.view] ?? icons.today);
+        case 'time_blocks': return imageIcon(icons.schedule);
+        case 'media': return imageIcon(icons.items);
+        case 'types':
+        case 'type': return imageIcon(icons.table);
+        case 'rules': return imageIcon(icons.rules);
+        case 'settings': return imageIcon(icons.settings);
+        case 'not_found': return imageIcon(icons.broken);
+        default: return imageIcon(icons.science);
+    }
 }
 import { ItemScreen } from '@zealot/ui/src/screens/item_screen';
 import { TimeBlocksScreen } from '@zealot/ui/src/screens/time_blocks_screen';
@@ -236,16 +272,18 @@ export class DesktopNavigator implements Navigator {
         this.renderCurrent();
     }
 
-    renderInto(el: HTMLElement, path: string, onTitle: (title: string) => void): void {
+    renderInto(el: HTMLElement, path: string, onTitle: (title: string) => void, onIcon: (make: IconMaker) => void = () => {}): void {
         const route = this.matchRoute(path);
         if (route.redirectTo) {
-            this.renderInto(el, route.redirectTo, onTitle);
+            this.renderInto(el, route.redirectTo, onTitle, onIcon);
             return;
         }
         el.innerHTML = '';
         el.appendChild(route.screen);
         hookTitleListener(route.screen, onTitle);
+        hookIconListener(route.screen, onIcon);
         onTitle(labelForLocation(route.location));
+        onIcon(iconForLocation(route.location));
     }
 
     private renderCurrent(): void {
@@ -261,7 +299,12 @@ export class DesktopNavigator implements Navigator {
         this.currentPath = path;
         // Update the active tab title when the item loads asynchronously.
         const activePanel = getDockHost().getActivePanelApi();
-        if (activePanel) hookTitleListener(route.screen, t => activePanel.setTitle(t));
+        if (activePanel) {
+            hookTitleListener(route.screen, t => activePanel.setTitle(t));
+            const id = activePanel.id;
+            hookIconListener(route.screen, make => getDockHost().setPanelIcon(id, make));
+            getDockHost().setPanelIcon(id, iconForLocation(route.location));
+        }
         this.setLocation(route.location);
     }
 
