@@ -19,7 +19,7 @@ import { AppSettings } from './settings';
 import { setDesktopMode, getDesktopMode, getRemoteHost } from './desktop_mode';
 import { logInfo, logError } from './log';
 import { ZoomCommands, ZOOM_STEPS, ZOOM_DEFAULT, getZoom, setZoom, zoomIn, zoomOut, resetZoom, canZoomIn, canZoomOut, onZoomChange, initZoom, registerZoomCommands } from './ui/zoom';
-import { attach_hotkeys } from './ui/hotkeys';
+import { attach_hotkeys, isApplePlatform } from './ui/hotkeys';
 import { setLinkOpeners, canOpenInNewTab, canOpenInNewWindow, openInNewTab, openInNewWindow, AppPaths, linkOpenActions, linkTarget, openFromEvent, bindLinkOpening, registerLink } from './ui/link_opening';
 
 export {
@@ -106,6 +106,7 @@ export {
     initZoom,
     registerZoomCommands,
     attach_hotkeys,
+    isApplePlatform,
 }
 
 export type { DropZone } from './ui/drag_drop'
@@ -117,6 +118,8 @@ export type { Navigator, SettingsSection, PlannerView, TimeBlockView, AppLocatio
 export type { ToolHost, ToolShowOptions, ToolView } from './ui/tool_host'
 export type { RightSidebarHost, SideViewMeta } from './ui/right_sidebar_host'
 export type { MobilePane, MobileSide } from './mobile_pane'
-export type { Settings, ItemActionsMode, InterfaceSize, StartScreen } from './settings'
+export { initFormFactor, getFormFactor, getLayout, isTouchLayout, decideFormFactor, decideLayout, LAYOUT_CHANGE_EVENT } from './form_factor'
+export type { FormFactor, Layout, DeviceInfo } from './form_factor'
+export type { Settings, ItemActionsMode, InterfaceSize, StartScreen, TabletNav } from './settings'
 export type { DesktopMode } from './desktop_mode'
 export type { LinkOpeners } from './ui/link_opening'

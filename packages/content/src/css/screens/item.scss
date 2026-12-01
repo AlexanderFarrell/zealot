@@ -1,3 +1,4 @@
+@use "../layout_modes.scss" as layout;
 .ProseMirror-menubar {
 	display: none;
 }
@@ -304,7 +305,7 @@ item-screen {
   margin-left: auto;
 }
 
-@media (min-width: 641px) {
+#{layout.$not-phone} {
   item-screen[data-actions="menu"] {
     .button_row {
       display: none;
@@ -327,7 +328,7 @@ item-screen {
   }
 }
 
-@media (max-width: 640px) {
+#{layout.$phone} {
   .item-action-btn--view-toggle {
     display: none;
   }
@@ -1077,7 +1078,7 @@ attribute-editor:not(.attribute-editor-host--expanded) .attribute-editor {
   display: none;
 }
 
-@media only screen and (max-width: 768px), only screen and (max-width: 1100px) and (hover: none) and (pointer: coarse) {
+#{layout.$touch} {
   .attribute-summary-chip--link {
     text-decoration: none;
     cursor: inherit;
@@ -1105,7 +1106,7 @@ attribute-editor:not(.attribute-editor-host--expanded) .attribute-editor {
 
 /* Desktop (Z253): the toolbar is always there, on one line, and stays at the
    top of the editor while its text scrolls. */
-@media only screen and (min-width: 769px) and (not ((max-width: 1100px) and (hover: none) and (pointer: coarse))) {
+#{layout.$desktop} {
   zealotscript-editor {
     overflow-x: clip;
   }
@@ -1125,7 +1126,7 @@ attribute-editor:not(.attribute-editor-host--expanded) .attribute-editor {
 }
 
 // Tables as cards on phones (Z241): each row becomes a stacked card.
-@media (max-width: 640px) {
+#{layout.$phone} {
   .item-table-shell { overflow-x: visible; }
 
   .item-table,
@@ -1273,7 +1274,7 @@ attribute-editor:not(.attribute-editor-host--expanded) .attribute-editor {
   }
 }
 
-@media only screen and (max-width: 768px), only screen and (max-width: 1100px) and (hover: none) and (pointer: coarse) {
+#{layout.$touch} {
   .item-card__chip {
     font-size: 12px;
     padding: 3px 8px;
@@ -1324,5 +1325,21 @@ attribute-editor:not(.attribute-editor-host--expanded) .attribute-editor {
 
   .item-card-group__toggle::after {
     content: '▸';
+  }
+}
+
+// Z285: on tablets the Content/Related switch sits in the title row (item_screen.ts moves
+// it there), and comments show in the side pane instead of under the item.
+#{layout.$tablet} {
+  .item-title-pane-switch:not([hidden]) {
+    margin-left: auto;
+  }
+
+  .item-title-pane-switch:not([hidden]) + .item-title-more {
+    margin-left: 6px;
+  }
+
+  item-screen .item-comments-section {
+    display: none;
   }
 }

@@ -1,5 +1,5 @@
 import { createMobilePaneSwitch } from '../shell/mobile_pane_switch';
-import { AppSettings, BaseElementEmpty, Popups, commands, getNavigator, AppPaths, canOpenInNewTab, linkOpenActions, openInNewTab, getRightSidebarHost, registerContextMenu, showContextMenu, unregisterContextMenu, unregisterContextMenuIn, type ContextAction } from '@websoil/engine';
+import { AppSettings, BaseElementEmpty, getLayout, LAYOUT_CHANGE_EVENT, Popups, commands, getNavigator, AppPaths, canOpenInNewTab, linkOpenActions, openInNewTab, getRightSidebarHost, registerContextMenu, showContextMenu, unregisterContextMenu, unregisterContextMenuIn, type ContextAction } from '@websoil/engine';
 import { ItemAPI } from '@zealot/api/src/item';
 import type { Item } from '@zealot/domain/src/item';
 import { ConfirmDialog } from '../common/confirm_dialog';
@@ -8,6 +8,11 @@ import { LoadingSpinner } from '../common/loading_spinner';
 import { icons } from '@zealot/content';
 import { AttributeEditor } from '../views/attribute_editor';
 import { CommentsView } from '../views/comments_view';
+import { ContentsView } from '../views/contents_view';
+import { SideTabsView } from '../views/side_tabs_view';
+import { RepeatsSidebarView } from '../views/repeats_sidebar_view';
+import { RepeatAPI } from '@zealot/api/src/repeat';
+import { DateTime } from 'luxon';
 import { ZealotScriptEditor } from '../zealotscript/zealotscript_editor';
 import { consumeStartEditing } from '../zealotscript/view_block_view';
 import { buildItemCardList } from '../views/item_card_list';
@@ -28,8 +33,19 @@ const itemApi = new ItemAPI('/api');
 
 let content_visible = true;
 
-/** Matches the phone layout in item.scss, which ignores the item actions setting. */
-const PHONE_QUERY = '(max-width: 640px)';
+const repeatApi = new RepeatAPI('/api');
+
+/** Today's Repeats for the item side pane on tablets, loaded when the tab is first shown (Z285). */
+function buildTodayRepeats(): HTMLElement {
+    const host = document.createElement('div');
+    host.className = 'side-repeats';
+    const today = DateTime.local().startOf('day');
+    repeatApi.GetForDay(today).then(
+        (entries) => host.replaceChildren(new RepeatsSidebarView().init(entries, today)),
+        () => { host.textContent = 'Failed to load Repeats.'; },
+    );
+    return host;
+}
 
 const VIEW_MODE_KEY = 'zealot:view-mode';
 
@@ -93,6 +109,10 @@ export class ItemScreen extends BaseElementEmpty {
     private _saveQueue: ItemSaveQueue | null = null;
     private _unregisterPendingWork: (() => void) | null = null;
     private _unsubscribeSettings: (() => void) | null = null;
+    private _paneSwitch: HTMLElement | null = null;
+    private _paneSwitchRowSlot: Comment | null = null;
+    private _paneSwitchTitleSlot: Comment | null = null;
+    private readonly _onLayoutChange = (): void => this.placePaneSwitch();
     private _contentEditor: ZealotScriptEditor | null = null;
     private _titleEditor: HTMLElement | null = null;
     private _saveStatus: HTMLElement | null = null;
@@ -143,12 +163,14 @@ export class ItemScreen extends BaseElementEmpty {
     connectedCallback(): void {
         super.connectedCallback();
         window.addEventListener('pagehide', this._onPageHide);
+        window.addEventListener(LAYOUT_CHANGE_EVENT, this._onLayoutChange);
         document.addEventListener('visibilitychange', this._onVisibility);
     }
 
     disconnectedCallback(): void {
         this.closeEditingSession();
         window.removeEventListener('pagehide', this._onPageHide);
+        window.removeEventListener(LAYOUT_CHANGE_EVENT, this._onLayoutChange);
         document.removeEventListener('visibilitychange', this._onVisibility);
         this._unsubscribeSettings?.();
         this._unsubscribeSettings = null;
@@ -350,8 +372,12 @@ export class ItemScreen extends BaseElementEmpty {
         });
         this._titleEditor = title;
         titleRow.appendChild(title);
+        // Tablets put the Content/Related switch here, where no setting hides it (Z285).
+        this._paneSwitchTitleSlot = document.createComment('pane switch on tablets');
+        titleRow.appendChild(this._paneSwitchTitleSlot);
         titleRow.appendChild(this.buildTitleMenuButton(itemActions));
         this.appendChild(titleRow);
+        this.placePaneSwitch();
 
         this.appendChild(typesDiv);
         this.appendChild(attrsSection);
@@ -368,9 +394,16 @@ export class ItemScreen extends BaseElementEmpty {
         // Children + Related collections — rendered into the right sidebar
         const collectionsEl = document.createElement('section');
         collectionsEl.className = 'item-collections';
-        this._sidebarEl = collectionsEl;
+        // Tablets add Repeats, Comments and Contents beside Related (Z285).
+        const sideTabs = new SideTabsView().init([
+            { id: 'related', label: 'Related', build: () => collectionsEl },
+            { id: 'repeats', label: 'Repeats', build: () => buildTodayRepeats() },
+            { id: 'comments', label: 'Comments', build: () => new CommentsView().init({ scope: { kind: 'item', itemId: item.ItemID } }) },
+            { id: 'contents', label: 'Contents', build: () => new ContentsView().init(contentSection) },
+        ]);
+        this._sidebarEl = sideTabs;
         this._titleListener?.(item.Title);
-        getRightSidebarHost()?.setContent(collectionsEl, { label: 'Related' });
+        getRightSidebarHost()?.setContent(sideTabs, { label: 'Related' });
         void this.renderCollections(item, collectionsEl);
 
         if (item.Types.some(typeRef => typeRef.Name === 'Statistic')) {
@@ -380,6 +413,8 @@ export class ItemScreen extends BaseElementEmpty {
         }
 
         const commentsSection = this.buildCollectionSection('Comments', { collapsed: true });
+        // Tablets show comments in the side pane instead (item.scss).
+        commentsSection.section.classList.add('item-comments-section');
         const commentsView = new CommentsView().init({
             scope: { kind: 'item', itemId: item.ItemID },
         });
@@ -550,7 +585,10 @@ export class ItemScreen extends BaseElementEmpty {
         viewBtn.addEventListener('zealot:view-mode', () => updateViewBtn(getViewMode()));
         row.appendChild(viewBtn);
 
-        row.appendChild(createMobilePaneSwitch());
+        // One switch for the screen: it sits here on phones and moves to the title row on tablets.
+        this._paneSwitch = createMobilePaneSwitch();
+        this._paneSwitchRowSlot = document.createComment('pane switch on phones');
+        row.appendChild(this._paneSwitchRowSlot);
 
         const moreBtn = makeBtn(icons.more, 'More', () => {
             const rect = moreBtn.getBoundingClientRect();
@@ -562,9 +600,22 @@ export class ItemScreen extends BaseElementEmpty {
         return row;
     }
 
+    /**
+     * Puts the Content/Related switch in the title row on tablets, where the
+     * item actions setting can't hide it, and in the button row elsewhere (Z285).
+     */
+    private placePaneSwitch(): void {
+        const paneSwitch = this._paneSwitch;
+        const slot = getLayout() === 'tablet' ? this._paneSwitchTitleSlot : this._paneSwitchRowSlot;
+        if (!paneSwitch || !slot?.parentNode) return;
+        slot.after(paneSwitch);
+        paneSwitch.classList.toggle('item-title-pane-switch', slot === this._paneSwitchTitleSlot);
+    }
+
     /** Time Blocks and the view toggle, which the phone layout leaves out of its menu. */
     private desktopOnlyActions(item: Item, viewConfigs: Record<ViewMode, ViewModeConfig>): ContextAction[] {
-        if (window.matchMedia(PHONE_QUERY).matches) return [];
+        // The phone layout in item.scss ignores the item actions setting.
+        if (getLayout() === 'phone') return [];
         const next = nextViewMode(getViewMode());
         return [
             { label: 'Time Blocks', onClick: () => getNavigator().openTimeBlocksForItem(item.ItemID) },

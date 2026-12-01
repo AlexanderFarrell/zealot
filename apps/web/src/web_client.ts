@@ -19,6 +19,8 @@ import "@zealot/ui/src/shell/mobile_pane_switch";
 import { WebNavigator } from "./web_navigator";
 import "./web_tool_host";
 import { WebToolHost } from "./web_tool_host";
+import '@zealot/ui/src/shell/tablet_nav';
+import { registerLayoutCommands, installShortcutSheet } from '@zealot/ui/src/shell/shortcuts';
 
 class ZealotWebClient extends BaseElementEmpty {
     render() {
@@ -39,6 +41,9 @@ class ZealotWebClient extends BaseElementEmpty {
         commands.runner.register(ModalCommands.openCommandRunner, [new Hotkey('p', [CTRL_OR_META_KEY])], () => {
             CommandPaletteModal.show();
         });
+        // ⌘J, ⌘\, ⌘[ and ⌘] and the hold-⌘ cheat sheet (Z285).
+        registerLayoutCommands();
+        installShortcutSheet();
         commands.runner.register(NavigationCommands.openRandomItem, [], async () => {
             const items = await API.Item.GetRandom(1);
             if (items[0]) getNavigator().openItemById(items[0].ItemID);
@@ -47,6 +52,7 @@ class ZealotWebClient extends BaseElementEmpty {
         this.innerHTML = `
         <header-bar class="desktop_only"></header-bar>
         <mobile-title-bar class="mobile_only"></mobile-title-bar>
+        <tablet-nav></tablet-nav>
         <main id="main_web_ui">
             <side-buttons class="desktop_only"></side-buttons>
             <web-tool-host id="left_tool_host" class="desktop_only"></web-tool-host>
@@ -58,7 +64,7 @@ class ZealotWebClient extends BaseElementEmpty {
         <footer-bar></footer-bar>
         `;
 
-        (document.querySelector("side-buttons")! as SideButtons).init(default_side_button_entries());
+        (document.querySelector("#main_web_ui > side-buttons")! as SideButtons).init(default_side_button_entries());
         setToolHost(document.querySelector('web-tool-host')! as WebToolHost);
         setRightSidebarHost(document.querySelector('right-sidebar')! as RightSidebar);
 

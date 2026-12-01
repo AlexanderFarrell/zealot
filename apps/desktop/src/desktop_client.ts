@@ -25,6 +25,7 @@ import { DesktopToolHost } from './desktop_tool_host';
 import { getAPI } from './desktop_core';
 import './desktop_dock_host';
 import { DesktopDockHost, setDockHost, getDockHost } from './desktop_dock_host';
+import { registerLayoutCommands, installShortcutSheet } from '@zealot/ui/src/shell/shortcuts';
 
 class DesktopClient extends BaseElementEmpty {
     private unlistenMenu: (() => void) | null = null;
@@ -58,6 +59,9 @@ class DesktopClient extends BaseElementEmpty {
         commands.runner.register('Close Tab', [new Hotkey('w', [CTRL_OR_META_KEY])], () => getDockHost().closeActiveTab());
         commands.runner.register('Go Back', [new Hotkey('[', [CTRL_OR_META_KEY])], () => nav.goBack());
         commands.runner.register('Go Forward', [new Hotkey(']', [CTRL_OR_META_KEY])], () => nav.goForward());
+        // ⌘J and the hold-⌘ cheat sheet (Z285); Back and Forward above stay the dock's.
+        registerLayoutCommands();
+        installShortcutSheet();
 
         // The native menu forwards its selections here, so menu actions and
         // in-app hotkeys always use the same command implementations.

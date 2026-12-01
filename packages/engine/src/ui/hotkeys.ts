@@ -82,7 +82,14 @@ export function clear_hotkeys(): void {
     keys.clear();
 }
 
-const isMac = (): boolean => typeof navigator !== 'undefined' && navigator.platform.toUpperCase().includes('MAC');
+/**
+ * Apple devices use ⌘ where others use Ctrl. iPads and iPhones count too: an
+ * iPad web view may report "iPad" rather than "MacIntel" (Z285).
+ */
+export const isApplePlatform = (): boolean =>
+    typeof navigator !== 'undefined' && /MAC|IPAD|IPHONE|IPOD/.test(navigator.platform.toUpperCase());
+
+const isMac = isApplePlatform;
 
 export function handle_keydown(e: KeyboardEvent): void {
     const modifier = isMac() ? e.metaKey : e.ctrlKey;
