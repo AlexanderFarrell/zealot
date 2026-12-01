@@ -68,3 +68,10 @@ mime_guess = "2"
 # Logging
 tracing = "0.1"
 tracing-subscriber = {version = "0.3", features = ["env-filter"]}
+
+# Build scripts and proc macros (sqlx's, for one) are dylibs loaded by rustc.
+# Stripping them breaks loading on Darwin 27's linker ("mis-aligned LINKEDIT
+# string pool"), so release builds keep their symbols. The binaries we ship
+# are unaffected.
+[profile.release.build-override]
+strip = false

@@ -32,7 +32,9 @@ zealot-server service uninstall   # stop and remove; the data stays
 (`~/Library/LaunchAgents/com.zealot.server.zealot.plist`). The service starts
 at login, restarts after a crash, and runs `zealot-server local` from the
 binary that ran `install`, by absolute path. To upgrade, replace that file and
-run `service restart`. `install` needs a set-up folder (`local init` or
+run `service restart`; from a checkout, `npm run server:update` does both (it
+builds release `zealot-server`, swaps it in by rename, restarts the service and
+waits for the new version). `npm run server:build` only builds. `install` needs a set-up folder (`local init` or
 `replica init` first) and writes `service.json` into it (name, port, binary,
 manager) for the desktop app and `service status`.
 
