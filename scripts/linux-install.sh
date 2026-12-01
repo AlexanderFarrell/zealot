@@ -29,7 +29,7 @@ Type=Application
 Version=1.0
 Name=Zealot Desktop
 Comment=Local-first work management
-Exec=$app_image
+Exec=env WEBKIT_DISABLE_DMABUF_RENDERER=1 $app_image
 Icon=$icon_name
 Terminal=false
 Categories=Office;
